@@ -296,6 +296,17 @@ func testGetBlockHeaders(t *testing.T, protocol uint) {
 			&GetBlockHeadersPacket{Origin: HashOrNumber{Number: backend.chain.CurrentBlock().Number.Uint64() + 1}, Amount: 1},
 			[]common.Hash{},
 		},
+		// Check that requesting nothing doesn't return the entire chain
+		{
+			&GetBlockHeadersPacket{Origin: HashOrNumber{Number: limit / 2}, Amount: 0},
+			[]common.Hash{},
+		}, {
+			&GetBlockHeadersPacket{Origin: HashOrNumber{Number: limit / 2}, Amount: 0, Reverse: true},
+			[]common.Hash{},
+		}, {
+			&GetBlockHeadersPacket{Origin: HashOrNumber{Number: limit / 2}, Skip: 1, Amount: 0},
+			[]common.Hash{},
+		},
 	}
 	// Run each of the tests and verify the results against the chain
 	for i, tt := range tests {
@@ -618,5 +629,37 @@ func testGetBlockReceipts(t *testing.T, protocol uint) {
 		ReceiptsPacket: receipts,
 	}); err != nil {
 		t.Errorf("receipts mismatch: %v", err)
+	}
+}
+
+// Tests that pooled transaction retrievals stop after maxPooledTxServe lookups,
+// even if the requested hashes are unknown and the response stays empty.
+func TestGetPooledTransactionsLookupCap(t *testing.T) {
+	backend := newTestBackend(0)
+	defer backend.close()
+
+	tx, err := types.SignTx(
+		types.NewTransaction(0, testAddr, big.NewInt(10_000), params.TxGas, big.NewInt(1_000_000_000), nil),
+		types.HomesteadSigner{}, testKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.txpool.AddLocal(tx); err != nil {
+		t.Fatal(err)
+	}
+	// Pad the request with unknown hashes so the known one lands at the given index
+	request := func(index int) GetPooledTransactionsPacket {
+		query := make(GetPooledTransactionsPacket, index+1)
+		for i := range query {
+			query[i] = common.BigToHash(big.NewInt(int64(i + 1)))
+		}
+		query[index] = tx.Hash()
+		return query
+	}
+	if hashes, _ := answerGetPooledTransactions(backend, request(maxPooledTxServe-1), nil); len(hashes) != 1 {
+		t.Errorf("transaction within lookup cap not served: have %d, want 1", len(hashes))
+	}
+	if hashes, _ := answerGetPooledTransactions(backend, request(maxPooledTxServe), nil); len(hashes) != 0 {
+		t.Errorf("transaction beyond lookup cap served: have %d, want 0", len(hashes))
 	}
 }

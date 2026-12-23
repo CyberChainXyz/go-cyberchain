@@ -25,6 +25,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,6 +177,28 @@ func TestPeerPing(t *testing.T) {
 	}
 	if err := ExpectMsg(rw, pongMsg, nil); err != nil {
 		t.Error(err)
+	}
+}
+
+// This test checks that a remote which floods us with pings, but never reads the
+// responses, is throttled instead of piling up a pending pong for every ping.
+func TestPeerPingFlood(t *testing.T) {
+	closer, rw, _, _ := testPeer(nil)
+	defer closer()
+
+	const pings = 1000
+	var sent atomic.Int32
+	go func() {
+		for i := 0; i < pings; i++ {
+			if err := SendItems(rw, pingMsg); err != nil {
+				return
+			}
+			sent.Add(1)
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if n := sent.Load(); n == 0 || n > 100 {
+		t.Errorf("remote sent %d pings without reading a response, want 1 to 100", n)
 	}
 }
 

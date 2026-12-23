@@ -35,6 +35,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/big"
 	"testing"
@@ -426,4 +427,58 @@ func decode(s string) []byte {
 		panic(err)
 	}
 	return bytes
+}
+
+// Verify that messages which are too short to contain the IV of the cipher are
+// rejected, even if they are authenticated correctly.
+func TestDecryptShortCiphertext(t *testing.T) {
+	prv, err := GenerateKey(rand.Reader, crypto.S256(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := prv.PublicKey.Params
+	for size := 0; size < params.BlockSize; size++ {
+		ephemeral, err := GenerateKey(rand.Reader, crypto.S256(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, err := ephemeral.GenerateShared(&prv.PublicKey, params.KeyLen, params.KeyLen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, Km := deriveKeys(params.Hash(), z, nil, params.KeyLen)
+
+		body := make([]byte, size)
+		msg := elliptic.Marshal(crypto.S256(), ephemeral.PublicKey.X, ephemeral.PublicKey.Y)
+		msg = append(msg, body...)
+		msg = append(msg, messageTag(params.Hash, Km, body, nil)...)
+
+		if _, err := prv.Decrypt(msg, nil, nil); !errors.Is(err, ErrInvalidMessage) {
+			t.Errorf("ciphertext of %d bytes: have error %v, want %v", size, err, ErrInvalidMessage)
+		}
+	}
+}
+
+// Verify that no shared secret is derived from public keys that aren't valid
+// points, as the result would leak information about the private key.
+func TestSharedKeyInvalidPoint(t *testing.T) {
+	prv, err := GenerateKey(rand.Reader, crypto.S256(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		P = crypto.S256().Params().P
+		G = crypto.S256().Params()
+	)
+	for i, point := range []struct{ x, y *big.Int }{
+		{nil, nil},
+		{new(big.Int), new(big.Int)},
+		{big.NewInt(5), big.NewInt(5)},
+		{new(big.Int).Add(G.Gx, P), G.Gy},
+	} {
+		pub := &PublicKey{Curve: crypto.S256(), X: point.x, Y: point.y}
+		if _, err := prv.GenerateShared(pub, 16, 16); !errors.Is(err, ErrInvalidPublicKey) {
+			t.Errorf("point %d: have error %v, want %v", i, err, ErrInvalidPublicKey)
+		}
+	}
 }
