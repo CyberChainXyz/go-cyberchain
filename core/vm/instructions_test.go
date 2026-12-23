@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"reflect"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -742,6 +743,150 @@ func TestRandom(t *testing.T) {
 		}
 		if actual.Cmp(expected) != 0 {
 			t.Errorf("Testcase %v: expected  %x, got %x", tt.name, expected, actual)
+		}
+	}
+}
+
+// Tests MCOPY with the test cases of EIP-5656.
+func TestOpMCopy(t *testing.T) {
+	for i, tc := range []struct {
+		dst, src, len string
+		pre           string
+		want          string
+		wantGas       uint64
+	}{
+		{ // MCOPY 0 32 32 - copy 32 bytes from offset 32 to offset 0
+			dst: "0x0", src: "0x20", len: "0x20",
+			pre:     "0000000000000000000000000000000000000000000000000000000000000000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+			want:    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+			wantGas: 6,
+		},
+		{ // MCOPY 0 0 32 - copy 32 bytes from offset 0 to offset 0
+			dst: "0x0", src: "0x0", len: "0x20",
+			pre:     "0101010101010101010101010101010101010101010101010101010101010101",
+			want:    "0101010101010101010101010101010101010101010101010101010101010101",
+			wantGas: 6,
+		},
+		{ // MCOPY 0 1 8 - copy 8 bytes from offset 1 to offset 0 (overlapping)
+			dst: "0x0", src: "0x1", len: "0x8",
+			pre:     "000102030405060708000000000000000000000000000000000000000000000000",
+			want:    "010203040506070808000000000000000000000000000000000000000000000000",
+			wantGas: 6,
+		},
+		{ // MCOPY 1 0 8 - copy 8 bytes from offset 0 to offset 1 (overlapping)
+			dst: "0x1", src: "0x0", len: "0x8",
+			pre:     "000102030405060708000000000000000000000000000000000000000000000000",
+			want:    "000001020304050607000000000000000000000000000000000000000000000000",
+			wantGas: 6,
+		},
+		// MCOPY 0xFFFFFFFFFFFF 0xFFFFFFFFFFFF 0 - copy zero bytes from out-of-bounds index(no error)
+		{dst: "0xffffffffffff", src: "0xffffffffffff", len: "0x0", pre: "11", want: "11", wantGas: 3},
+		// Expansion triggered by the source (reads zeroes)
+		{
+			dst: "0x0", src: "0x20", len: "0x20",
+			pre:     "1111111111111111111111111111111111111111111111111111111111111111",
+			want:    "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+			wantGas: 9,
+		},
+		// Expansion triggered by the destination
+		{
+			dst: "0x20", src: "0x0", len: "0x20",
+			pre:     "1111111111111111111111111111111111111111111111111111111111111111",
+			want:    "11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+			wantGas: 9,
+		},
+		// Offsets and sizes which can't be paid for
+		{dst: "0x0", src: "0xffffffffffffffffffffffffffffffff", len: "0x1"},
+		{dst: "0xffffffffffffffffffffffffffffffff", src: "0x0", len: "0x1"},
+		{dst: "0x0", src: "0x0", len: "0xffffffffffffffffffffffffffffffff"},
+		{dst: "0xffffffffffffffff", src: "0x0", len: "0x1"},
+	} {
+		var (
+			env   = NewEVM(BlockContext{}, TxContext{}, nil, params.TestChainConfig, Config{})
+			stack = newstack()
+			op    = hecateInstructionSet[MCOPY]
+			pc    = uint64(0)
+			mem   = NewMemory()
+		)
+		data := common.FromHex(tc.pre)
+		mem.Resize(toWordSize(uint64(len(data))) * 32)
+		mem.Set(0, uint64(len(data)), data)
+		mem.lastGasCost = uint64(mem.Len()) / 32 * params.MemoryGas // already paid for
+		for _, v := range []string{tc.len, tc.src, tc.dst} {
+			n, err := uint256.FromHex(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stack.push(n)
+		}
+		// Do the same steps as the interpreter
+		memorySize, overflow := op.memorySize(stack)
+		var (
+			dynamicGas uint64
+			err        error
+		)
+		if !overflow {
+			memorySize = toWordSize(memorySize) * 32
+			dynamicGas, err = op.dynamicGas(env, nil, stack, mem, memorySize)
+		}
+		if tc.want == "" {
+			if !overflow && err == nil && dynamicGas < 1<<40 {
+				t.Errorf("case %d: expected failure, have gas %d", i, dynamicGas)
+			}
+			continue
+		}
+		if overflow || err != nil {
+			t.Fatalf("case %d: unexpected failure: overflow %v, err %v", i, overflow, err)
+		}
+		if have := op.constantGas + dynamicGas; have != tc.wantGas {
+			t.Errorf("case %d: wrong gas: have %d, want %d", i, have, tc.wantGas)
+		}
+		mem.Resize(memorySize)
+		if _, err := op.execute(&pc, env.interpreter, &ScopeContext{mem, stack, nil}); err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		want := common.FromHex(tc.want)
+		want = append(want, make([]byte, mem.Len()-len(want))...)
+		if !bytes.Equal(mem.Data(), want) {
+			t.Errorf("case %d: wrong memory\nhave %x\nwant %x", i, mem.Data(), want)
+		}
+		if stack.len() != 0 {
+			t.Errorf("case %d: %d items left on the stack", i, stack.len())
+		}
+	}
+}
+
+// Tests that Hecate only adds instructions at their final Ethereum numbers, and
+// that everything else behaves as in London.
+func TestHecateInstructionSet(t *testing.T) {
+	var (
+		num     = big.NewInt(10)
+		rules   = (&params.ChainConfig{HecateBlock: num}).Rules(num, false, 0)
+		london  = newLondonInstructionSet()
+		added   = map[OpCode]bool{0x5c: true, 0x5d: true, 0x5e: true, 0x5f: true}
+		changed = map[OpCode]bool{CREATE: true, CREATE2: true}
+	)
+	hecate, err := LookupInstructionSet(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range hecate {
+		op := OpCode(i)
+		if have, want := hecate[i].HasCost(), london[i].HasCost() || added[op]; have != want {
+			t.Errorf("%v (%#x): defined %v, want %v", op, i, have, want)
+		}
+		if added[op] || changed[op] {
+			continue
+		}
+		have, want := hecate[i], london[i]
+		if reflect.ValueOf(have.execute).Pointer() != reflect.ValueOf(want.execute).Pointer() ||
+			have.constantGas != want.constantGas || have.minStack != want.minStack || have.maxStack != want.maxStack {
+			t.Errorf("%v (%#x): differs from London", op, i)
+		}
+	}
+	for op, name := range map[OpCode]string{0x5c: "TLOAD", 0x5d: "TSTORE", 0x5e: "MCOPY", 0x5f: "PUSH0"} {
+		if op.String() != name || StringToOp(name) != op {
+			t.Errorf("opcode %#x: have name %v, want %v", byte(op), op, name)
 		}
 	}
 }

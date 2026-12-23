@@ -56,6 +56,7 @@ var (
 	londonInstructionSet           = newLondonInstructionSet()
 	mergeInstructionSet            = newMergeInstructionSet()
 	shanghaiInstructionSet         = newShanghaiInstructionSet()
+	hecateInstructionSet           = newHecateInstructionSet()
 )
 
 // JumpTable contains the EVM opcodes supported at a given fork.
@@ -77,6 +78,18 @@ func validate(jt JumpTable) JumpTable {
 		}
 	}
 	return jt
+}
+
+// newHecateInstructionSet returns the instructions of the CyberChain Hecate fork.
+// It is based on London and not on the merge, as DIFFICULTY has to keep returning
+// the difficulty on a proof-of-work chain.
+func newHecateInstructionSet() JumpTable {
+	instructionSet := newLondonInstructionSet()
+	enable3855(&instructionSet) // PUSH0 instruction
+	enable3860(&instructionSet) // Limit and meter initcode
+	enable1153(&instructionSet) // Transient storage
+	enable5656(&instructionSet) // MCOPY instruction
+	return validate(instructionSet)
 }
 
 func newShanghaiInstructionSet() JumpTable {

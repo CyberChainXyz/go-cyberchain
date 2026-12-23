@@ -2660,3 +2660,48 @@ func TestHecateMinBaseFee(t *testing.T) {
 	}
 	check(4, 0)
 }
+
+// TestHecateInitCode checks that the init code rules of EIP-3860 are enforced
+// for transactions once the next block is a Hecate block.
+func TestHecateInitCode(t *testing.T) {
+	t.Parallel()
+
+	config := *eip1559Config
+	config.HecateBlock = big.NewInt(10)
+
+	pool, _ := setupPoolWithConfig(&config)
+	defer pool.Stop()
+
+	key, _ := crypto.GenerateKey()
+	testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), new(big.Int).Mul(big.NewInt(100), big.NewInt(params.Ether)))
+
+	create := func(nonce uint64, size int, gas uint64) *types.Transaction {
+		tx, _ := types.SignNewTx(key, types.HomesteadSigner{}, &types.LegacyTx{
+			Nonce: nonce, Gas: gas, GasPrice: big.NewInt(params.HecateMinBaseFee), Data: make([]byte, size),
+		})
+		return tx
+	}
+	// Gas for 1024 zero bytes, without the 2 gas per word of EIP-3860
+	const oldGas = 53000 + 1024*4
+
+	reset := func(number int64) {
+		<-pool.requestReset(nil, &types.Header{Number: big.NewInt(number), GasLimit: 10000000, BaseFee: big.NewInt(7)})
+	}
+	reset(8) // Next block is the last one before the fork
+	if err := pool.addRemoteSync(create(0, params.MaxInitCodeSize+1, 5000000)); err != nil {
+		t.Errorf("large init code rejected before the fork: %v", err)
+	}
+	if err := pool.addRemoteSync(create(1, 1024, oldGas)); err != nil {
+		t.Errorf("init code with old gas rejected before the fork: %v", err)
+	}
+	reset(9) // Next block is the fork block
+	if err := pool.addRemoteSync(create(2, params.MaxInitCodeSize+1, 5000000)); !errors.Is(err, core.ErrMaxInitCodeSizeExceeded) {
+		t.Errorf("large init code: have error %v, want %v", err, core.ErrMaxInitCodeSizeExceeded)
+	}
+	if err := pool.addRemoteSync(create(2, 1024, oldGas)); !errors.Is(err, core.ErrIntrinsicGas) {
+		t.Errorf("init code with old gas: have error %v, want %v", err, core.ErrIntrinsicGas)
+	}
+	if err := pool.addRemoteSync(create(2, 1024, oldGas+2*32)); err != nil {
+		t.Errorf("init code with new gas rejected: %v", err)
+	}
+}

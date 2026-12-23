@@ -254,7 +254,7 @@ type TxPool struct {
 	istanbul atomic.Bool // Fork indicator whether we are in the istanbul stage.
 	eip2718  atomic.Bool // Fork indicator whether we are using EIP-2718 type transactions.
 	eip1559  atomic.Bool // Fork indicator whether we are using EIP-1559 type transactions.
-	shanghai atomic.Bool // Fork indicator whether we are in the Shanghai stage.
+	shanghai atomic.Bool // Fork indicator whether the Shanghai transaction rules (EIP-3860) apply, also set by Hecate.
 
 	minBaseFee *big.Int // Lowest base fee the next block may have, fee caps below it are unmineable (protected by mu)
 
@@ -1401,7 +1401,7 @@ func (pool *TxPool) reset(oldHead, newHead *types.Header) {
 	pool.istanbul.Store(pool.chainconfig.IsIstanbul(next))
 	pool.eip2718.Store(pool.chainconfig.IsBerlin(next))
 	pool.eip1559.Store(pool.chainconfig.IsLondon(next))
-	pool.shanghai.Store(pool.chainconfig.IsShanghai(uint64(time.Now().Unix())))
+	pool.shanghai.Store(pool.chainconfig.IsShanghai(uint64(time.Now().Unix())) || pool.chainconfig.IsHecate(next))
 
 	// If the minimum base fee was raised, drop everything that became unmineable
 	minBaseFee := pool.chainconfig.MinBaseFee(next)
