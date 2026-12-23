@@ -80,6 +80,10 @@ type stateObject struct {
 	dirtyCode bool // true if the code was updated
 	suicided  bool
 	deleted   bool
+
+	// Flag whether the contract was created in the current transaction. Only
+	// those contracts can be deleted under EIP-6780.
+	newContract bool
 }
 
 // empty returns whether the account is considered empty.
@@ -245,6 +249,9 @@ func (s *stateObject) setState(key, value common.Hash) {
 // finalise moves all dirty storage slots into the pending area to be hashed or
 // committed later. It is invoked at the end of every transaction.
 func (s *stateObject) finalise(prefetch bool) {
+	// The contract can't be considered new in the following transactions
+	s.newContract = false
+
 	slotsToPrefetch := make([][]byte, 0, len(s.dirtyStorage))
 	for key, value := range s.dirtyStorage {
 		s.pendingStorage[key] = value
@@ -415,6 +422,7 @@ func (s *stateObject) deepCopy(db *StateDB) *stateObject {
 	stateObject.suicided = s.suicided
 	stateObject.dirtyCode = s.dirtyCode
 	stateObject.deleted = s.deleted
+	stateObject.newContract = s.newContract
 	return stateObject
 }
 

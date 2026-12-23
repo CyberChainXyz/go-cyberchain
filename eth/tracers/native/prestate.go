@@ -184,8 +184,9 @@ func (t *prestateTracer) CaptureTxEnd(restGas uint64) {
 	}
 
 	for addr, state := range t.pre {
-		// The deleted account's state is pruned from `post` but kept in `pre`
-		if _, ok := t.deleted[addr]; ok {
+		// The deleted account's state is pruned from `post` but kept in `pre`.
+		// Not every SELFDESTRUCT deletes the account, see EIP-6780.
+		if t.deleted[addr] && t.env.StateDB.HasSuicided(addr) {
 			continue
 		}
 		modified := false

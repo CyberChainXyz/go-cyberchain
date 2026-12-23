@@ -864,7 +864,7 @@ func TestHecateInstructionSet(t *testing.T) {
 		rules   = (&params.ChainConfig{HecateBlock: num}).Rules(num, false, 0)
 		london  = newLondonInstructionSet()
 		added   = map[OpCode]bool{0x5c: true, 0x5d: true, 0x5e: true, 0x5f: true}
-		changed = map[OpCode]bool{CREATE: true, CREATE2: true}
+		changed = map[OpCode]bool{CREATE: true, CREATE2: true, SELFDESTRUCT: true}
 	)
 	hecate, err := LookupInstructionSet(rules)
 	if err != nil {

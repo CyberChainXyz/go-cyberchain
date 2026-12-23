@@ -89,6 +89,7 @@ func newHecateInstructionSet() JumpTable {
 	enable3860(&instructionSet) // Limit and meter initcode
 	enable1153(&instructionSet) // Transient storage
 	enable5656(&instructionSet) // MCOPY instruction
+	enable6780(&instructionSet) // SELFDESTRUCT only in same transaction
 	return validate(instructionSet)
 }
 

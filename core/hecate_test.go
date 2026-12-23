@@ -195,3 +195,115 @@ func TestHecateInitCode(t *testing.T) {
 		}
 	})
 }
+
+// Tests that contracts are deleted by SELFDESTRUCT before Hecate, and that only
+// contracts created in the same transaction are deleted afterwards (EIP-6780).
+func TestHecateSelfdestruct(t *testing.T) {
+	const fork = 3
+	var (
+		key, _      = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		sender      = crypto.PubkeyToAddress(key.PublicKey)
+		beneficiary = common.HexToAddress("0xbe")
+		oldAddr     = common.HexToAddress("0xd1") // destroyed before the fork
+		newAddr     = common.HexToAddress("0xd2") // destroyed after the fork
+		selfAddr    = common.HexToAddress("0xd3") // destroyed after the fork, in favor of itself
+		slot        = common.HexToHash("0x01")
+		alive       = GenesisAccount{
+			Balance: big.NewInt(100),
+			Code:    []byte{byte(vm.PUSH1), 0xbe, byte(vm.SELFDESTRUCT)},
+			Storage: map[common.Hash]common.Hash{slot: slot},
+		}
+		self = GenesisAccount{Balance: big.NewInt(7), Code: []byte{byte(vm.ADDRESS), byte(vm.SELFDESTRUCT)}}
+	)
+	gspec := &Genesis{
+		Config:   hecateTestConfig(fork),
+		GasLimit: params.MinGasLimit,
+		BaseFee:  big.NewInt(params.InitialBaseFee),
+		Alloc: GenesisAlloc{
+			sender:  {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))},
+			oldAddr: alive, newAddr: alive, selfAddr: self,
+		},
+	}
+	var (
+		engine = ethash.NewFaker()
+		signer = types.LatestSigner(gspec.Config)
+		nonce  uint64
+		send   = func(b *BlockGen, to *common.Address, value int64, data []byte) common.Address {
+			b.AddTx(types.MustSignNewTx(key, signer, &types.LegacyTx{
+				Nonce: nonce, To: to, Value: big.NewInt(value), Gas: 200_000, GasPrice: big.NewInt(200 * params.GWei), Data: data,
+			}))
+			nonce++
+			return crypto.CreateAddress(sender, nonce-1)
+		}
+		sameTx, twoTxs common.Address
+	)
+	_, blocks, receipts := GenerateChainWithGenesis(gspec, engine, 4, func(i int, b *BlockGen) {
+		switch i + 1 {
+		case fork - 1:
+			send(b, &oldAddr, 0, nil)
+		case fork:
+			send(b, &newAddr, 0, nil)
+			send(b, &selfAddr, 0, nil)
+			// Destroyed by its own init code
+			sameTx = send(b, nil, 5, alive.Code)
+			// Destroyed by the next transaction of the same block. The init code
+			// copies the last 3 bytes, which are the code above, and returns them.
+			twoTxs = send(b, nil, 6, append([]byte{
+				byte(vm.PUSH1), 3, byte(vm.DUP1), byte(vm.PUSH1), 11, byte(vm.PUSH1), 0,
+				byte(vm.CODECOPY), byte(vm.PUSH1), 0, byte(vm.RETURN),
+			}, alive.Code...))
+			send(b, &twoTxs, 0, nil)
+		}
+	})
+	for i := range receipts {
+		for j, receipt := range receipts[i] {
+			if receipt.Status != types.ReceiptStatusSuccessful {
+				t.Fatalf("block %d: transaction %d failed", i+1, j)
+			}
+		}
+	}
+	// Run the chain with and without snapshots, which track deletions separately
+	for _, snapshots := range []int{0, 256} {
+		cache := *defaultCacheConfig
+		cache.SnapshotLimit, cache.SnapshotWait = snapshots, true
+		chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), &cache, gspec, nil, engine, vm.Config{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := chain.InsertChain(blocks); err != nil {
+			t.Fatalf("block %d: %v", n+1, err)
+		}
+		statedb, err := chain.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct {
+			name    string
+			addr    common.Address
+			exists  bool
+			storage common.Hash
+			balance int64
+		}{
+			{"before fork", oldAddr, false, common.Hash{}, 0},
+			{"after fork", newAddr, true, slot, 0},
+			{"after fork, to itself", selfAddr, true, common.Hash{}, 7},
+			{"same transaction", sameTx, false, common.Hash{}, 0},
+			{"same block", twoTxs, true, common.Hash{}, 0},
+			{"beneficiary", beneficiary, true, common.Hash{}, 100 + 100 + 5 + 6},
+		} {
+			if have := statedb.Exist(tt.addr); have != tt.exists {
+				t.Errorf("%s: exists %v, want %v", tt.name, have, tt.exists)
+			}
+			if have := statedb.GetCodeSize(tt.addr) > 0; have != (tt.exists && tt.addr != beneficiary) {
+				t.Errorf("%s: has code %v", tt.name, have)
+			}
+			if have := statedb.GetState(tt.addr, slot); have != tt.storage {
+				t.Errorf("%s: storage %v, want %v", tt.name, have, tt.storage)
+			}
+			if have := statedb.GetBalance(tt.addr); have.Int64() != tt.balance {
+				t.Errorf("%s: balance %v, want %v", tt.name, have, tt.balance)
+			}
+		}
+		chain.Stop()
+	}
+}

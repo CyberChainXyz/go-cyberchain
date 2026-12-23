@@ -473,6 +473,26 @@ func (s *StateDB) Suicide(addr common.Address) bool {
 	return true
 }
 
+// CreateContract flags the account as a contract created in the current transaction.
+// The account must have been created by CreateAccount before.
+func (s *StateDB) CreateContract(addr common.Address) {
+	obj := s.getStateObject(addr)
+	if obj != nil && !obj.newContract {
+		obj.newContract = true
+		s.journal.append(createContractChange{account: &addr})
+	}
+}
+
+// Suicide6780 deletes the contract only if it was created in the current transaction,
+// as specified by EIP-6780. It reports whether the contract was marked as suicided.
+func (s *StateDB) Suicide6780(addr common.Address) bool {
+	obj := s.getStateObject(addr)
+	if obj == nil || !obj.newContract {
+		return false
+	}
+	return s.Suicide(addr)
+}
+
 // SetTransientState sets transient storage for a given account. It
 // adds the change to the journal so that it can be rolled back
 // to its previous value if there is a revert.

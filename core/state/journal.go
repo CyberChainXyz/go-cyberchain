@@ -99,6 +99,13 @@ type (
 		prevbalance *big.Int
 	}
 
+	// createContractChange represents an account becoming a contract-account.
+	// This event happens prior to executing initcode. The journal-event simply
+	// manages the created-flag, in order to allow same-tx destruction.
+	createContractChange struct {
+		account *common.Address
+	}
+
 	// Changes to individual accounts.
 	balanceChange struct {
 		account *common.Address
@@ -152,6 +159,16 @@ func (ch createObjectChange) revert(s *StateDB) {
 
 func (ch createObjectChange) dirtied() *common.Address {
 	return ch.account
+}
+
+func (ch createContractChange) revert(s *StateDB) {
+	if obj := s.getStateObject(*ch.account); obj != nil {
+		obj.newContract = false
+	}
+}
+
+func (ch createContractChange) dirtied() *common.Address {
+	return nil
 }
 
 func (ch resetObjectChange) revert(s *StateDB) {
