@@ -19,6 +19,7 @@ package params
 import (
 	"math/big"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,6 +110,48 @@ func TestCheckCompatible(t *testing.T) {
 				RewindToTime: 9,
 			},
 		},
+		{
+			// Upgrading before the fork is fine
+			stored:    &ChainConfig{CyberBlock: big.NewInt(0), RiseBlock: big.NewInt(10)},
+			new:       &ChainConfig{CyberBlock: big.NewInt(0), RiseBlock: big.NewInt(10), HecateBlock: big.NewInt(20)},
+			headBlock: 19,
+			wantErr:   nil,
+		},
+		{
+			// Upgrading after the fork has to rewind the blocks with the old rules
+			stored:    &ChainConfig{CyberBlock: big.NewInt(0), RiseBlock: big.NewInt(10)},
+			new:       &ChainConfig{CyberBlock: big.NewInt(0), RiseBlock: big.NewInt(10), HecateBlock: big.NewInt(20)},
+			headBlock: 25,
+			wantErr: &ConfigCompatError{
+				What:          "Hecate fork block",
+				StoredBlock:   nil,
+				NewBlock:      big.NewInt(20),
+				RewindToBlock: 19,
+			},
+		},
+		{
+			// Two missed forks rewind to the first one
+			stored:    &ChainConfig{CyberBlock: big.NewInt(0)},
+			new:       &ChainConfig{CyberBlock: big.NewInt(0), RiseBlock: big.NewInt(10), HecateBlock: big.NewInt(20)},
+			headBlock: 25,
+			wantErr: &ConfigCompatError{
+				What:          "Rise fork block",
+				StoredBlock:   nil,
+				NewBlock:      big.NewInt(10),
+				RewindToBlock: 9,
+			},
+		},
+		{
+			stored:    &ChainConfig{CyberBlock: big.NewInt(5)},
+			new:       &ChainConfig{CyberBlock: big.NewInt(6)},
+			headBlock: 5,
+			wantErr: &ConfigCompatError{
+				What:          "Cyber fork block",
+				StoredBlock:   big.NewInt(5),
+				NewBlock:      big.NewInt(6),
+				RewindToBlock: 4,
+			},
+		},
 	}
 
 	for _, test := range tests {
@@ -134,5 +177,46 @@ func TestConfigRules(t *testing.T) {
 	stamp = math.MaxInt64
 	if r := c.Rules(big.NewInt(0), true, stamp); !r.IsShanghai {
 		t.Errorf("expected %v to be shanghai", stamp)
+	}
+}
+
+func TestCyberForkOrder(t *testing.T) {
+	if err := CyberChainConfig.CheckConfigForkOrder(); err != nil {
+		t.Errorf("mainnet config rejected: %v", err)
+	}
+	tests := []struct {
+		cyber, rise, hecate *big.Int
+		ok                  bool
+	}{
+		{nil, nil, nil, true},
+		{big.NewInt(0), nil, nil, true},
+		{big.NewInt(0), big.NewInt(0), big.NewInt(0), true},
+		{big.NewInt(0), big.NewInt(10), big.NewInt(20), true},
+		{big.NewInt(0), nil, big.NewInt(20), true},
+		{big.NewInt(0), big.NewInt(20), big.NewInt(10), false},
+		{big.NewInt(5), big.NewInt(4), nil, false},
+		{big.NewInt(5), nil, big.NewInt(4), false},
+	}
+	for i, test := range tests {
+		config := *CyberChainConfig
+		config.CyberBlock, config.RiseBlock, config.HecateBlock = test.cyber, test.rise, test.hecate
+		if err := config.CheckConfigForkOrder(); (err == nil) != test.ok {
+			t.Errorf("test %d: have error %v, want ok %v", i, err, test.ok)
+		}
+	}
+}
+
+func TestCyberDescription(t *testing.T) {
+	banner := CyberChainConfig.Description()
+	for _, want := range []string{
+		"Rise:                        #" + CyberChainConfig.RiseBlock.String(),
+		"Hecate:                      #" + CyberChainConfig.HecateBlock.String(),
+	} {
+		if !strings.Contains(banner, want) {
+			t.Errorf("banner is missing %q:\n%s", want, banner)
+		}
+	}
+	if banner := MainnetChainConfig.Description(); strings.Contains(banner, "CyberChain") {
+		t.Errorf("unrelated banner lists CyberChain forks:\n%s", banner)
 	}
 }

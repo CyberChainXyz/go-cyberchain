@@ -245,7 +245,8 @@ var (
 		CancunTime:                    nil,
 		PragueTime:                    nil,
 		CyberBlock:                    big.NewInt(0),
-		RiseBlock:                    big.NewInt(2320200),
+		RiseBlock:                     big.NewInt(2320200),
+		HecateBlock:                   big.NewInt(8100000),
 		TerminalTotalDifficulty:       nil,
 		TerminalTotalDifficultyPassed: false,
 		Ethash:                        new(EthashConfig),
@@ -466,6 +467,8 @@ type ChainConfig struct {
 
 	RiseBlock *big.Int `json:"RiseBlock,omitempty"` // RISE fork switch time (nil = no fork, 0 = already on Rise)
 
+	HecateBlock *big.Int `json:"HecateBlock,omitempty"` // Hecate fork switch time (nil = no fork, 0 = already on Hecate)
+
 	// TerminalTotalDifficulty is the amount of total difficulty reached by
 	// the network that triggers the consensus upgrade.
 	TerminalTotalDifficulty *big.Int `json:"terminalTotalDifficulty,omitempty"`
@@ -558,6 +561,21 @@ func (c *ChainConfig) Description() string {
 		banner += fmt.Sprintf(" - Gray Glacier:                #%-8v (https://github.com/ethereum/execution-specs/blob/master/network-upgrades/mainnet-upgrades/gray-glacier.md)\n", c.GrayGlacierBlock)
 	}
 	banner += "\n"
+
+	// Add the CyberChain specific forks, if there are any
+	if c.CyberBlock != nil || c.RiseBlock != nil || c.HecateBlock != nil {
+		banner += "CyberChain hard forks (block based):\n"
+		if c.CyberBlock != nil {
+			banner += fmt.Sprintf(" - Cyber:                       #%-8v\n", c.CyberBlock)
+		}
+		if c.RiseBlock != nil {
+			banner += fmt.Sprintf(" - Rise:                        #%-8v\n", c.RiseBlock)
+		}
+		if c.HecateBlock != nil {
+			banner += fmt.Sprintf(" - Hecate:                      #%-8v\n", c.HecateBlock)
+		}
+		banner += "\n"
+	}
 
 	// Add a special section for the merge as it's non-obvious
 	if c.TerminalTotalDifficulty == nil {
@@ -693,6 +711,19 @@ func (c *ChainConfig) IsRise(num *big.Int) bool {
 	return isBlockForked(c.RiseBlock, num)
 }
 
+// IsHecate returns whether num is either equal to the Hecate fork time or greater.
+func (c *ChainConfig) IsHecate(num *big.Int) bool {
+	return isBlockForked(c.HecateBlock, num)
+}
+
+// MinBaseFee returns the lowest base fee the protocol allows for block num.
+func (c *ChainConfig) MinBaseFee(num *big.Int) *big.Int {
+	if c.IsHecate(num) {
+		return big.NewInt(HecateMinBaseFee)
+	}
+	return new(big.Int)
+}
+
 // CheckCompatible checks whether scheduled fork transitions have been imported
 // with a mismatching chain configuration.
 func (c *ChainConfig) CheckCompatible(newcfg *ChainConfig, height uint64, time uint64) *ConfigCompatError {
@@ -782,6 +813,23 @@ func (c *ChainConfig) CheckConfigForkOrder() error {
 			lastFork = cur
 		}
 	}
+	// The Cyber forks are independent of the Ethereum ones and may each be left
+	// out, but those that are configured have to activate in sequence.
+	lastFork = fork{}
+	for _, cur := range []fork{
+		{name: "CyberBlock", block: c.CyberBlock},
+		{name: "RiseBlock", block: c.RiseBlock},
+		{name: "HecateBlock", block: c.HecateBlock},
+	} {
+		if cur.block == nil {
+			continue
+		}
+		if lastFork.block != nil && lastFork.block.Cmp(cur.block) > 0 {
+			return fmt.Errorf("unsupported fork ordering: %v enabled at block %v, but %v enabled at block %v",
+				lastFork.name, lastFork.block, cur.name, cur.block)
+		}
+		lastFork = cur
+	}
 	return nil
 }
 
@@ -840,6 +888,15 @@ func (c *ChainConfig) checkCompatible(newcfg *ChainConfig, headNumber *big.Int, 
 	}
 	if isForkBlockIncompatible(c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock, headNumber) {
 		return newBlockCompatError("Merge netsplit fork block", c.MergeNetsplitBlock, newcfg.MergeNetsplitBlock)
+	}
+	if isForkBlockIncompatible(c.CyberBlock, newcfg.CyberBlock, headNumber) {
+		return newBlockCompatError("Cyber fork block", c.CyberBlock, newcfg.CyberBlock)
+	}
+	if isForkBlockIncompatible(c.RiseBlock, newcfg.RiseBlock, headNumber) {
+		return newBlockCompatError("Rise fork block", c.RiseBlock, newcfg.RiseBlock)
+	}
+	if isForkBlockIncompatible(c.HecateBlock, newcfg.HecateBlock, headNumber) {
+		return newBlockCompatError("Hecate fork block", c.HecateBlock, newcfg.HecateBlock)
 	}
 	if isForkTimestampIncompatible(c.ShanghaiTime, newcfg.ShanghaiTime, headTimestamp) {
 		return newTimestampCompatError("Shanghai fork timestamp", c.ShanghaiTime, newcfg.ShanghaiTime)

@@ -190,6 +190,7 @@ func BenchmarkDifficultyCalculator(b *testing.B) {
 func TestBlockReward(t *testing.T) {
 	config := params.CyberChainConfig
 	var riseBlock int64 = config.RiseBlock.Int64()
+	var hecateBlock int64 = config.HecateBlock.Int64()
 	tests := []struct {
 		number *big.Int
 		reward *big.Int
@@ -197,36 +198,96 @@ func TestBlockReward(t *testing.T) {
 		{big.NewInt(1), CyberBlockReward},
 		{big.NewInt(1000), CyberBlockReward},
 		{big.NewInt(riseBlock - 1), CyberBlockReward},
+
+		// Rise fork
 		{big.NewInt(riseBlock), RiseBlockReward},
 		{big.NewInt(riseBlock + 1), RiseBlockReward},
 		{big.NewInt(riseBlock + 1000), RiseBlockReward},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 -1), RiseBlockReward},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5), new(big.Int).Div(RiseBlockReward, big.NewInt(2))},
+		{big.NewInt(hecateBlock - 100), RiseBlockReward},
+		{big.NewInt(hecateBlock - 1), RiseBlockReward},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 2 -1), new(big.Int).Div(RiseBlockReward, big.NewInt(2))},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 2), new(big.Int).Div(RiseBlockReward, big.NewInt(4))},
+		// Hecate fork
+		{big.NewInt(hecateBlock), HecateBlockReward},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 20 -1), big.NewInt(76293945312500)},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 20), big.NewInt(38146972656250)},
+		{big.NewInt(hecateBlock + 86400*365*4/10 - 1), HecateBlockReward},
+		{big.NewInt(hecateBlock + 86400*365*4/10), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 40 -1), big.NewInt(72759576)},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 40), big.NewInt(36379788)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*2 - 1), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
+		{big.NewInt(hecateBlock + 86400*365*4/10*2), new(big.Int).Div(HecateBlockReward, big.NewInt(4))},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 60 -1), big.NewInt(69)},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 60), big.NewInt(34)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*20 - 1), big.NewInt(152587890625000)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*20), big.NewInt(76293945312500)},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 65 -1), big.NewInt(2)},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 65), big.NewInt(1)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*40 - 1), big.NewInt(145519152)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*40), big.NewInt(72759576)},
 
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 66 -1), big.NewInt(1)},
-		{big.NewInt(riseBlock + 86400 * 365 *4 / 5 * 66), big.NewInt(0)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*60 - 1), big.NewInt(138)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*60), big.NewInt(69)},
 
+		{big.NewInt(hecateBlock + 86400*365*4/10*65 - 1), big.NewInt(4)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*65), big.NewInt(2)},
+
+		{big.NewInt(hecateBlock + 86400*365*4/10*66 - 1), big.NewInt(2)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*66), big.NewInt(1)},
+
+		{big.NewInt(hecateBlock + 86400*365*4/10*67 - 1), big.NewInt(1)},
+		{big.NewInt(hecateBlock + 86400*365*4/10*67), big.NewInt(0)},
 	}
 	for _, v := range tests {
 		reward := calcBlockReward(config, v.number)
 		if reward.Cmp(v.reward) != 0 {
 			t.Error("calcBlockReward failed. Expected", v.reward, "and calculated", reward)
+		}
+	}
+}
+
+// TestHecateDifficultyTransition checks that the difficulty rules switch from Rise
+// to Hecate exactly at the fork block.
+func TestHecateDifficultyTransition(t *testing.T) {
+	const (
+		parentTime = 1000000
+		step       = 1000 // one adjustment step, parentDiff / 2048
+		parentDiff = 2048 * step
+	)
+	config := params.CyberChainConfig
+	hecate := config.HecateBlock.Int64()
+
+	tests := []struct {
+		delta        uint64 // seconds since the parent
+		uncles       bool   // whether the parent has uncles
+		rise, hecate int64  // expected adjustment steps
+	}{
+		{1, false, 1, 1},
+		{4, false, 0, 1},
+		{8, false, -1, 1},
+		{9, false, -1, 0},
+		{18, false, -3, -1},
+		{8, true, 0, 2},
+		{9, true, 0, 1},
+		{100000, false, -99, -99},
+	}
+	for i, test := range tests {
+		for _, fork := range []struct {
+			number, steps int64
+		}{
+			{hecate - 1, test.rise},
+			{hecate, test.hecate},
+			{hecate + 1, test.hecate},
+		} {
+			parent := &types.Header{
+				Number:     big.NewInt(fork.number - 1),
+				Time:       parentTime,
+				Difficulty: big.NewInt(parentDiff),
+				UncleHash:  types.EmptyUncleHash,
+			}
+			if test.uncles {
+				parent.UncleHash = common.Hash{1}
+			}
+			have := CalcDifficulty(config, parentTime+test.delta, parent)
+			if want := big.NewInt(parentDiff + fork.steps*step); have.Cmp(want) != 0 {
+				t.Errorf("test %d, block %d: difficulty mismatch: have %v, want %v", i, fork.number, have, want)
+			}
 		}
 	}
 }

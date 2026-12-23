@@ -132,11 +132,12 @@ func TestCreation(t *testing.T) {
 			params.CyberChainConfig,
 			params.CyberGenesisHash,
 			[]testcase{
-				{0, 0, ID{Hash: checksumToBytes(0xfe3366e7), Next: 1735371}},                   // Unsynced, last Frontier, Homestead, Tangerine, Spurious, Byzantium, Constantinople, Petersburg, Istanbul, Berlin and first London block
-				{1735370, 0, ID{Hash: checksumToBytes(0xfe3366e7), Next: 1735371}},             // Last London block
-				{1735371, 0, ID{Hash: checksumToBytes(0xb96cbd13), Next: 1677557088}},          // First MergeNetsplit block
-				{1735372, 1677557087, ID{Hash: checksumToBytes(0xb96cbd13), Next: 1677557088}}, // Last MergeNetsplit block
-				{1735372, 1677557088, ID{Hash: checksumToBytes(0xf7f9bc08), Next: 0}},          // First Shanghai block
+				{0, 0, ID{Hash: checksumToBytes(0xc2ee416d), Next: 2320200}},       // Unsynced, first Cyber block
+				{2320199, 0, ID{Hash: checksumToBytes(0xc2ee416d), Next: 2320200}}, // Last Cyber block
+				{2320200, 0, ID{Hash: checksumToBytes(0x1b9b19fc), Next: 8100000}}, // First Rise block
+				{8099999, 0, ID{Hash: checksumToBytes(0x1b9b19fc), Next: 8100000}}, // Last Rise block
+				{8100000, 0, ID{Hash: checksumToBytes(0x68db6329), Next: 0}},       // First Hecate block
+				{9000000, 0, ID{Hash: checksumToBytes(0x68db6329), Next: 0}},       // Future Hecate block
 			},
 		},
 	}
@@ -391,6 +392,41 @@ func TestValidation(t *testing.T) {
 	for i, tt := range tests {
 		filter := newFilter(tt.config, params.MainnetGenesisHash, func() (uint64, uint64) { return tt.head, tt.time })
 		if err := filter(tt.id); err != tt.err {
+			t.Errorf("test %d: validation error mismatch: have %v, want %v", i, err, tt.err)
+		}
+	}
+}
+
+// TestHecateValidation tests that nodes with and without the Hecate fork stay
+// connected until it activates, and separate afterwards.
+func TestHecateValidation(t *testing.T) {
+	var (
+		upgraded = params.CyberChainConfig
+		legacy   = *params.CyberChainConfig
+		fork     = params.CyberChainConfig.HecateBlock.Uint64()
+	)
+	legacy.HecateBlock = nil
+
+	tests := []struct {
+		local, remote         *params.ChainConfig
+		localHead, remoteHead uint64
+		err                   error
+	}{
+		// Before the fork everybody is compatible
+		{upgraded, &legacy, fork - 1, fork - 1, nil},
+		{&legacy, upgraded, fork - 1, fork - 1, nil},
+		// After the fork, legacy nodes are rejected and have to update
+		{upgraded, &legacy, fork, fork, ErrRemoteStale},
+		{&legacy, upgraded, fork, fork, ErrLocalIncompatibleOrStale},
+		{&legacy, upgraded, fork, fork - 1, ErrLocalIncompatibleOrStale},
+		// Upgraded nodes can still sync from and to each other
+		{upgraded, upgraded, fork, fork - 1, nil},
+		{upgraded, upgraded, fork - 1, fork, nil},
+		{upgraded, upgraded, 0, fork, nil},
+	}
+	for i, tt := range tests {
+		filter := newFilter(tt.local, params.CyberGenesisHash, func() (uint64, uint64) { return tt.localHead, 0 })
+		if err := filter(NewID(tt.remote, params.CyberGenesisHash, tt.remoteHead, 0)); err != tt.err {
 			t.Errorf("test %d: validation error mismatch: have %v, want %v", i, err, tt.err)
 		}
 	}

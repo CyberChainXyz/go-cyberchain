@@ -39,15 +39,20 @@ import (
 
 // Ethash proof-of-work protocol constants.
 var (
-	FrontierBlockReward           = big.NewInt(5e+18)                                    // Block reward in wei for successfully mining a block
-	ByzantiumBlockReward          = big.NewInt(3e+18)                                    // Block reward in wei for successfully mining a block upward from Byzantium
-	ConstantinopleBlockReward     = big.NewInt(2e+18)                                    // Block reward in wei for successfully mining a block upward from Constantinople
-	CyberBlockReward              = new(big.Int).Mul(big.NewInt(832), big.NewInt(1e+18)) // Block reward in wei from Cyber
-	CyberBlockRewardHalvedBlocks  = big.NewInt(8640 * 365 * 4)                           // Block reward from Cyber halved blocks (about 4 years)
-	RiseBlockReward              = new(big.Int).Mul(big.NewInt(40), big.NewInt(1e+18)) // Block reward in wei from RISE
-	RiseBlockRewardHalvedBlocks  = big.NewInt(86400 * 365 * 4 / 5)                           // Block reward from Rise halved blocks (about 4 years)
-	maxUncles                     = 2                                                    // Maximum number of uncles allowed in a single block
-	allowedFutureBlockTimeSeconds = int64(15)                                            // Max seconds from current time allowed for blocks, before they're considered future blocks
+	FrontierBlockReward          = big.NewInt(5e+18)                                    // Block reward in wei for successfully mining a block
+	ByzantiumBlockReward         = big.NewInt(3e+18)                                    // Block reward in wei for successfully mining a block upward from Byzantium
+	ConstantinopleBlockReward    = big.NewInt(2e+18)                                    // Block reward in wei for successfully mining a block upward from Constantinople
+	CyberBlockReward             = new(big.Int).Mul(big.NewInt(832), big.NewInt(1e+18)) // Block reward in wei from Cyber
+	CyberBlockRewardHalvedBlocks = big.NewInt(8640 * 365 * 4)                           // Block reward from Cyber halved blocks (about 4 years)
+
+	RiseBlockReward             = new(big.Int).Mul(big.NewInt(40), big.NewInt(1e+18)) // Block reward in wei from RISE
+	RiseBlockRewardHalvedBlocks = big.NewInt(86400 * 365 * 4 / 5)                     // Block reward from Rise halved blocks (about 4 years)
+
+	HecateBlockReward             = new(big.Int).Mul(big.NewInt(80), big.NewInt(1e+18)) // Block reward in wei from Hecate
+	HecateBlockRewardHalvedBlocks = big.NewInt(86400 * 365 * 4 / 10)                    // Block reward from Hecate halved blocks (about 4 years)
+
+	maxUncles                     = 2         // Maximum number of uncles allowed in a single block
+	allowedFutureBlockTimeSeconds = int64(15) // Max seconds from current time allowed for blocks, before they're considered future blocks
 
 	// calcDifficultyEip5133 is the difficulty adjustment algorithm as specified by EIP 5133.
 	// It offsets the bomb a total of 11.4M blocks.
@@ -350,6 +355,8 @@ func (ethash *Ethash) CalcDifficulty(chain consensus.ChainHeaderReader, time uin
 func CalcDifficulty(config *params.ChainConfig, time uint64, parent *types.Header) *big.Int {
 	next := new(big.Int).Add(parent.Number, big1)
 	switch {
+	case config.IsHecate(next):
+		return calcDifficultyCyber(time, parent)
 	case config.IsRise(next):
 		return calcDifficultyRise(time, parent)
 	case config.IsCyber(next):
@@ -528,7 +535,6 @@ func calcDifficultyRise(time uint64, parent *types.Header) *big.Int {
 	}
 	return x
 }
-
 
 // calcDifficultyHomestead is the difficulty adjustment algorithm. It returns
 // the difficulty that a new block should have when created at time given the
@@ -793,10 +799,15 @@ var (
 func calcBlockReward(config *params.ChainConfig, number *big.Int) *big.Int {
 	blockReward := FrontierBlockReward
 
-	if config.IsRise(number) {
+	if config.IsHecate(number) {
+		blockReward = new(big.Int).Rsh(
+			HecateBlockReward,
+			uint(new(big.Int).Div(new(big.Int).Sub(number, config.HecateBlock), HecateBlockRewardHalvedBlocks).Uint64()),
+		)
+	} else if config.IsRise(number) {
 		blockReward = new(big.Int).Rsh(
 			RiseBlockReward,
-			uint(new(big.Int).Div( new(big.Int).Sub(number, config.RiseBlock), RiseBlockRewardHalvedBlocks).Uint64()),
+			uint(new(big.Int).Div(new(big.Int).Sub(number, config.RiseBlock), RiseBlockRewardHalvedBlocks).Uint64()),
 		)
 	} else if config.IsCyber(number) {
 		blockReward = new(big.Int).Rsh(

@@ -2580,3 +2580,83 @@ func BenchmarkMultiAccountBatchInsert(b *testing.B) {
 		pool.AddRemotesSync([]*types.Transaction{tx})
 	}
 }
+
+// TestHecateMinBaseFee checks that transactions which can't pay the minimum base
+// fee are dropped when the Hecate fork activates and rejected afterwards.
+func TestHecateMinBaseFee(t *testing.T) {
+	t.Parallel()
+
+	config := *eip1559Config
+	config.HecateBlock = big.NewInt(10)
+
+	pool, _ := setupPoolWithConfig(&config)
+	defer pool.Stop()
+
+	head := func(number int64) *types.Header {
+		return &types.Header{Number: big.NewInt(number), GasLimit: 10000000, BaseFee: big.NewInt(7)}
+	}
+	check := func(wantPending, wantQueued int) {
+		t.Helper()
+		if pending, queued := pool.Stats(); pending != wantPending || queued != wantQueued {
+			t.Fatalf("pool content mismatch: have %d pending, %d queued, want %d, %d", pending, queued, wantPending, wantQueued)
+		}
+		if err := validatePoolInternals(pool); err != nil {
+			t.Fatalf("pool internal state corrupted: %v", err)
+		}
+	}
+	keys := make([]*ecdsa.PrivateKey, 4)
+	for i := range keys {
+		keys[i], _ = crypto.GenerateKey()
+		testAddBalance(pool, crypto.PubkeyToAddress(keys[i].PublicKey), big.NewInt(params.Ether))
+	}
+	var (
+		floor = big.NewInt(params.HecateMinBaseFee)
+		low   = new(big.Int).Sub(floor, common.Big1)
+		tip   = big.NewInt(1)
+	)
+	// Before the fork everything is accepted
+	for i, err := range pool.AddRemotesSync([]*types.Transaction{
+		dynamicFeeTx(0, 21000, floor, tip, keys[0]), // stays
+		dynamicFeeTx(1, 21000, low, tip, keys[0]),   // dropped from the middle
+		dynamicFeeTx(2, 21000, floor, tip, keys[0]), // moved to the queue
+		pricedTransaction(0, 21000, low, keys[1]),   // dropped, legacy
+		dynamicFeeTx(5, 21000, low, tip, keys[2]),   // dropped from the queue
+	}) {
+		if err != nil {
+			t.Fatalf("tx %d rejected before the fork: %v", i, err)
+		}
+	}
+	if err := pool.AddLocal(dynamicFeeTx(0, 21000, low, tip, keys[3])); err != nil { // dropped, local
+		t.Fatalf("local tx rejected before the fork: %v", err)
+	}
+	check(5, 1)
+
+	// Next block is the last one without the minimum
+	<-pool.requestReset(nil, head(8))
+	check(5, 1)
+
+	// Next block is the fork block
+	<-pool.requestReset(nil, head(9))
+	check(1, 1)
+
+	if err := pool.addRemoteSync(dynamicFeeTx(1, 21000, low, tip, keys[0])); !errors.Is(err, ErrUnderpriced) {
+		t.Errorf("remote tx below the minimum: have error %v, want %v", err, ErrUnderpriced)
+	}
+	if err := pool.AddLocal(pricedTransaction(0, 21000, low, keys[3])); !errors.Is(err, ErrUnderpriced) {
+		t.Errorf("local tx below the minimum: have error %v, want %v", err, ErrUnderpriced)
+	}
+	check(1, 1)
+
+	// Filling the gap makes the queued transaction executable again
+	if err := pool.addRemoteSync(dynamicFeeTx(1, 21000, floor, tip, keys[0])); err != nil {
+		t.Errorf("tx at the minimum rejected: %v", err)
+	}
+	check(3, 0)
+
+	// Going back before the fork lifts the restriction
+	<-pool.requestReset(nil, head(8))
+	if err := pool.addRemoteSync(pricedTransaction(0, 21000, low, keys[1])); err != nil {
+		t.Errorf("tx rejected after rewinding the fork: %v", err)
+	}
+	check(4, 0)
+}

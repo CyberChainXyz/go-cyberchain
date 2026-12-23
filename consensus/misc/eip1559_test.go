@@ -129,3 +129,65 @@ func TestCalcBaseFee(t *testing.T) {
 		}
 	}
 }
+
+// TestCalcBaseFeeHecate checks that the minimum base fee applies from the Hecate
+// block itself on, no matter how much gas the parent used.
+func TestCalcBaseFeeHecate(t *testing.T) {
+	const (
+		hecate   = 10
+		gasLimit = 60000000
+		target   = gasLimit / 2
+		floor    = params.HecateMinBaseFee
+	)
+	config := config()
+	config.HecateBlock = big.NewInt(hecate)
+
+	tests := []struct {
+		number        int64 // block whose base fee is calculated
+		parentBaseFee int64
+		parentGasUsed uint64
+		want          int64
+	}{
+		// Last block before the fork, no minimum
+		{hecate - 1, 7, 0, 7},
+		{hecate - 1, 7, target, 7},
+		{hecate - 1, 7, gasLimit, 8},
+		// Fork block, minimum applies below, at and above the gas target
+		{hecate, 7, 0, floor},
+		{hecate, 7, target, floor},
+		{hecate, 7, target + 1, floor},
+		{hecate, 7, gasLimit, floor},
+		// After the fork, never drops below the minimum
+		{hecate + 1, floor, 0, floor},
+		{hecate + 1, floor, target, floor},
+		{hecate + 1, floor + 1, 0, floor},
+		// Regular EIP-1559 behaviour above the minimum
+		{hecate + 1, floor, gasLimit, floor * 9 / 8},
+		{hecate + 1, floor * 2, target, floor * 2},
+		{hecate + 1, floor * 2, 0, floor * 2 * 7 / 8},
+	}
+	for i, test := range tests {
+		parent := &types.Header{
+			Number:   big.NewInt(test.number - 1),
+			GasLimit: gasLimit,
+			GasUsed:  test.parentGasUsed,
+			BaseFee:  big.NewInt(test.parentBaseFee),
+		}
+		have := CalcBaseFee(config, parent)
+		if have.Cmp(big.NewInt(test.want)) != 0 {
+			t.Errorf("test %d: base fee mismatch: have %d, want %d", i, have, test.want)
+		}
+		if parent.BaseFee.Cmp(big.NewInt(test.parentBaseFee)) != 0 {
+			t.Errorf("test %d: parent base fee was modified: %d", i, parent.BaseFee)
+		}
+		// Header verification has to enforce exactly the same value
+		header := &types.Header{Number: big.NewInt(test.number), GasLimit: gasLimit, BaseFee: have}
+		if err := VerifyEip1559Header(config, parent, header); err != nil {
+			t.Errorf("test %d: valid header rejected: %v", i, err)
+		}
+		header.BaseFee = new(big.Int).Sub(have, common.Big1)
+		if err := VerifyEip1559Header(config, parent, header); err == nil {
+			t.Errorf("test %d: header with too low base fee accepted", i)
+		}
+	}
+}

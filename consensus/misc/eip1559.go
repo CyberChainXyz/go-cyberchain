@@ -53,6 +53,17 @@ func VerifyEip1559Header(config *params.ChainConfig, parent, header *types.Heade
 
 // CalcBaseFee calculates the basefee of the header.
 func CalcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
+	baseFee := calcBaseFee(config, parent)
+
+	// Apply the protocol minimum of the block being built on top of parent. This
+	// has to cover every outcome of the EIP-1559 formula, not only decreases.
+	next := new(big.Int).Add(parent.Number, common.Big1)
+	return math.BigMax(baseFee, config.MinBaseFee(next))
+}
+
+// calcBaseFee calculates the basefee of the header according to EIP-1559, without
+// taking any protocol minimum into account.
+func calcBaseFee(config *params.ChainConfig, parent *types.Header) *big.Int {
 	// If the current block is the first EIP-1559 block, return the InitialBaseFee.
 	if !config.IsLondon(parent.Number) {
 		return new(big.Int).SetUint64(params.InitialBaseFee)

@@ -256,6 +256,8 @@ type TxPool struct {
 	eip1559  atomic.Bool // Fork indicator whether we are using EIP-1559 type transactions.
 	shanghai atomic.Bool // Fork indicator whether we are in the Shanghai stage.
 
+	minBaseFee *big.Int // Lowest base fee the next block may have, fee caps below it are unmineable (protected by mu)
+
 	currentState  *state.StateDB // Current state in the blockchain head
 	pendingNonces *noncer        // Pending state tracking virtual nonces
 	currentMaxGas atomic.Uint64  // Current gas limit for transaction caps
@@ -310,6 +312,7 @@ func NewTxPool(config Config, chainconfig *params.ChainConfig, chain blockChain)
 		reorgShutdownCh: make(chan struct{}),
 		initDoneCh:      make(chan struct{}),
 		gasPrice:        new(big.Int).SetUint64(config.PriceLimit),
+		minBaseFee:      new(big.Int),
 	}
 	pool.locals = newAccountSet(pool.signer)
 	for _, addr := range config.Locals {
@@ -656,6 +659,11 @@ func (pool *TxPool) validateTxBasics(tx *types.Transaction, local bool) error {
 // validateTx checks whether a transaction is valid according to the consensus
 // rules and adheres to some heuristic limits of the local node (price and size).
 func (pool *TxPool) validateTx(tx *types.Transaction, local bool) error {
+	// Reject transactions, even local ones, that can never be mined because the
+	// protocol doesn't allow the base fee to drop to their fee cap.
+	if tx.GasFeeCapIntCmp(pool.minBaseFee) < 0 {
+		return fmt.Errorf("%w: gas fee cap %v below minimum base fee %v", ErrUnderpriced, tx.GasFeeCap(), pool.minBaseFee)
+	}
 	// Signature has been checked already, this cannot error.
 	from, _ := types.Sender(pool.signer, tx)
 	// Ensure the transaction adheres to nonce ordering
@@ -1394,6 +1402,41 @@ func (pool *TxPool) reset(oldHead, newHead *types.Header) {
 	pool.eip2718.Store(pool.chainconfig.IsBerlin(next))
 	pool.eip1559.Store(pool.chainconfig.IsLondon(next))
 	pool.shanghai.Store(pool.chainconfig.IsShanghai(uint64(time.Now().Unix())))
+
+	// If the minimum base fee was raised, drop everything that became unmineable
+	minBaseFee := pool.chainconfig.MinBaseFee(next)
+	raised := minBaseFee.Cmp(pool.minBaseFee) > 0
+	pool.minBaseFee = minBaseFee
+	if raised {
+		pool.dropBelowFeeCap(minBaseFee)
+	}
+}
+
+// dropBelowFeeCap removes all transactions, local ones included, which have a gas
+// fee cap below the given threshold. The caller must hold pool.mu.
+func (pool *TxPool) dropBelowFeeCap(threshold *big.Int) {
+	var locals, remotes []common.Hash
+	pool.all.Range(func(hash common.Hash, tx *types.Transaction, local bool) bool {
+		if tx.GasFeeCapIntCmp(threshold) < 0 {
+			if local {
+				locals = append(locals, hash)
+			} else {
+				remotes = append(remotes, hash)
+			}
+		}
+		return true
+	}, true, true)
+
+	// Only remote transactions are tracked by the priced list
+	for _, hash := range locals {
+		pool.removeTx(hash, false)
+	}
+	for _, hash := range remotes {
+		pool.removeTx(hash, true)
+	}
+	if dropped := len(locals) + len(remotes); dropped > 0 {
+		log.Info("Dropped transactions below minimum base fee", "count", dropped, "minimum", threshold)
+	}
 }
 
 // promoteExecutables moves transactions that have become processable from the
