@@ -58,10 +58,11 @@ func (n rpcNode) Hash(ctx context.Context, number uint64) (common.Hash, error) {
 	return block.Hash, nil
 }
 
-// filePublisher writes the records to a file, one per line, for an own DNS server.
+// filePublisher writes the records to a file, one per line, for an own DNS server. The file has only
+// the own records, also if other signers use the same domain.
 type filePublisher string
 
-func (f filePublisher) Publish(_ context.Context, records []string) error {
+func (f filePublisher) Publish(_ context.Context, records []string, _ func(string) bool) error {
 	tmp := filepath.Join(filepath.Dir(string(f)), "."+filepath.Base(string(f))+".tmp")
 	if err := os.WriteFile(tmp, []byte(strings.Join(records, "\n")+"\n"), 0644); err != nil {
 		return err
@@ -85,7 +86,7 @@ func newCloudflare(token, zone, name string) (*cloudflarePublisher, error) {
 	return &cloudflarePublisher{api, zone, name}, nil
 }
 
-func (c *cloudflarePublisher) Publish(ctx context.Context, records []string) error {
+func (c *cloudflarePublisher) Publish(ctx context.Context, records []string, foreign func(string) bool) error {
 	existing, err := c.api.DNSRecords(ctx, c.zone, cloudflare.DNSRecord{Type: "TXT", Name: c.name})
 	if err != nil {
 		return err
@@ -94,12 +95,12 @@ func (c *cloudflarePublisher) Publish(ctx context.Context, records []string) err
 	for _, r := range records {
 		missing[r] = true
 	}
-	var old []cloudflare.DNSRecord // other TXT records of this name are left alone
+	var old []cloudflare.DNSRecord // TXT records for other purposes or of other signers are left alone
 	for _, e := range existing {
 		content := strings.Trim(e.Content, `"`)
 		if missing[content] {
 			delete(missing, content)
-		} else if e.Name == c.name && strings.HasPrefix(content, recordPrefix) {
+		} else if e.Name == c.name && strings.HasPrefix(content, recordPrefix) && !foreign(content) {
 			old = append(old, e)
 		}
 	}

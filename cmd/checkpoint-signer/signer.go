@@ -46,9 +46,10 @@ type node interface {
 	Hash(ctx context.Context, number uint64) (common.Hash, error)
 }
 
-// publisher makes the records available, and removes older ones.
+// publisher makes the records available, and removes older ones. If several signers share a domain,
+// foreign tells which records belong to the others and have to stay.
 type publisher interface {
-	Publish(ctx context.Context, records []string) error
+	Publish(ctx context.Context, records []string, foreign func(record string) bool) error
 }
 
 // others tells which blocks have enough signatures.
@@ -176,11 +177,25 @@ func (s *signer) step(ctx context.Context) error {
 		}
 		records = append(records, record)
 	}
-	if err := s.publisher.Publish(ctx, records); err != nil {
+	if err := s.publisher.Publish(ctx, records, s.foreign); err != nil {
 		return fmt.Errorf("can't publish the records: %w", err)
 	}
 	s.published = true
 	return nil
+}
+
+// foreign returns whether a record was made by one of the other signers.
+func (s *signer) foreign(record string) bool {
+	_, address, err := checkpoints.ParseRecord(s.state.Genesis, record)
+	if err != nil || address == s.state.Signer {
+		return false
+	}
+	for _, a := range s.config.Signers {
+		if a == address {
+			return true
+		}
+	}
+	return false // for example an own key that was replaced
 }
 
 // next returns the block to sign, or nil if it is too early.

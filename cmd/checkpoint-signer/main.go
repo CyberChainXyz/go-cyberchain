@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/accounts/keystore"
+	"github.com/ethereum/go-ethereum/cmd/utils"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/eth/checkpoints"
@@ -169,9 +170,9 @@ func (s *signer) setOthers(c *cli.Context, genesis common.Hash, own common.Addre
 	signers := params.KnownCheckpointSigners(genesis)
 	if c.IsSet(signersFlag.Name) {
 		signers = &params.CheckpointSigners{
-			Domains: strings.Split(c.String(domainsFlag.Name), ","), Threshold: c.Int(thresholdFlag.Name),
+			Domains: utils.SplitAndTrim(c.String(domainsFlag.Name)), Threshold: c.Int(thresholdFlag.Name),
 		}
-		for _, a := range strings.Split(c.String(signersFlag.Name), ",") {
+		for _, a := range utils.SplitAndTrim(c.String(signersFlag.Name)) {
 			if !common.IsHexAddress(a) {
 				return fmt.Errorf("invalid address %q", a)
 			}
@@ -191,7 +192,7 @@ func (s *signer) setOthers(c *cli.Context, genesis common.Hash, own common.Addre
 	var resolvers []checkpoints.Resolver
 	if c.IsSet(dnsFlag.Name) {
 		var err error
-		if resolvers, err = checkpoints.Nameservers(strings.Split(c.String(dnsFlag.Name), ",")); err != nil {
+		if resolvers, err = checkpoints.Nameservers(utils.SplitAndTrim(c.String(dnsFlag.Name))); err != nil {
 			return err
 		}
 	}

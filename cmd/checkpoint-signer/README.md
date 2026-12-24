@@ -24,6 +24,9 @@ CLOUDFLARE_API_TOKEN=... checkpoint-signer --rpc /path/to/ccx.ipc --key keys/UTC
 With `--out records.txt` the program writes the TXT records to a file instead, one per line, for an own DNS server.
 Use a TTL of 60 seconds.
 
+Every signer should have an own domain. If one is blocked or lost, the others still work. Several signers can share a name at
+Cloudflare, because the program leaves the records of the other signers alone. A file of `--out` has only the own records.
+
 ## The state file
 
 `checkpoint-state.json` remembers what was signed. **Never delete it, never restore an old copy, and never run the program twice

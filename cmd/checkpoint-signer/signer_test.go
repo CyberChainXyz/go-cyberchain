@@ -36,6 +36,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/checkpoints"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/urfave/cli/v2"
 )
 
 var ctx = context.Background()
@@ -86,7 +87,7 @@ type fakePublisher struct {
 	calls  int
 }
 
-func (p *fakePublisher) Publish(_ context.Context, records []string) error {
+func (p *fakePublisher) Publish(_ context.Context, records []string, _ func(string) bool) error {
 	p.calls++
 	if p.err == nil {
 		p.dns[p.domain] = records
@@ -503,9 +504,10 @@ func TestCloudflare(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.api.BaseURL = server.URL
+	nobody := func(string) bool { return false }
 	check := func(want ...string) {
 		t.Helper()
-		if err := p.Publish(ctx, want); err != nil {
+		if err := p.Publish(ctx, want, nobody); err != nil {
 			t.Fatal(err)
 		}
 		if len(records) != len(want)+1 || records["1"].Content != "v=spf1 -all" {
@@ -530,4 +532,66 @@ func TestCloudflare(t *testing.T) {
 	}
 	check("ccx-checkpoint1 3 a b", "ccx-checkpoint1 4 a b")
 	check("ccx-checkpoint1 5 a b")
+
+	// Two signers with the same name keep their hands off the records of each other. Those of a key
+	// that is not used any more disappear.
+	tm := newTeam(t, 2, 2)
+	oldKey, _ := crypto.GenerateKey()
+	genesis := tm.nodes[0].chain[0]
+	stale, err := checkpoints.SignRecord(genesis, core.Checkpoint{Number: 10, Hash: common.Hash{1}}, oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(stale)
+	for blocks := 20; blocks <= 80; blocks += 10 {
+		for i, s := range tm.signers {
+			tm.nodes[i].chain = chain(nil).grow(blocks+1, 0)
+			s.publisher = p
+			if err := s.step(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		count := make(map[common.Address]int)
+		for _, r := range records {
+			if cp, address, err := checkpoints.ParseRecord(genesis, r.Content); err == nil && tm.nodes[0].chain.has(cp) {
+				count[address]++
+			}
+		}
+		want := blocks/10 - 1
+		if want > recordsKept {
+			want = recordsKept
+		}
+		for _, a := range tm.config.Signers {
+			if count[a] != want {
+				t.Fatalf("%d blocks: signer %v has %d records, want %d", blocks, a, count[a], want)
+			}
+		}
+		if len(records) != 2*want+1 {
+			t.Fatal("wrong records", records)
+		}
+	}
+}
+
+// Lists may have spaces, like those of the node.
+func TestLists(t *testing.T) {
+	var (
+		a, b = common.Address{1}, common.Address{2}
+		s    = new(signer)
+	)
+	parse := func(domains string) error {
+		app := &cli.App{
+			Flags:  []cli.Flag{signersFlag, domainsFlag, thresholdFlag, dnsFlag},
+			Action: func(c *cli.Context) error { return s.setOthers(c, common.Hash{1}, a) },
+		}
+		return app.Run([]string{"", "--signers", a.Hex() + ", " + b.Hex(), "--threshold", "2", "--domains", domains, "--dns", "192.0.2.1:53, 192.0.2.2:53"})
+	}
+	if err := parse("a.example, b.example,"); err != nil {
+		t.Fatal(err)
+	}
+	if d := s.config.Domains; len(d) != 2 || d[0] != "a.example" || d[1] != "b.example" {
+		t.Fatalf("wrong domains %q", d)
+	}
+	if parse(" ") == nil {
+		t.Fatal("accepted without a domain")
+	}
 }
