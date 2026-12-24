@@ -2705,3 +2705,61 @@ func TestHecateInitCode(t *testing.T) {
 		t.Errorf("init code with new gas rejected: %v", err)
 	}
 }
+
+// TestHecateTxGasLimit checks that transactions with a gas limit above the maximum
+// of EIP-7825 are dropped when the Hecate fork activates and rejected afterwards.
+func TestHecateTxGasLimit(t *testing.T) {
+	t.Parallel()
+
+	config := *eip1559Config
+	config.HecateBlock = big.NewInt(10)
+
+	pool, _ := setupPoolWithConfig(&config)
+	defer pool.Stop()
+
+	keys := make([]*ecdsa.PrivateKey, 3)
+	for i := range keys {
+		keys[i], _ = crypto.GenerateKey()
+		testAddBalance(pool, crypto.PubkeyToAddress(keys[i].PublicKey), new(big.Int).Mul(big.NewInt(100), big.NewInt(params.Ether)))
+	}
+	price := big.NewInt(params.HecateMinBaseFee)
+	reset := func(number int64) {
+		<-pool.requestReset(nil, &types.Header{Number: big.NewInt(number), GasLimit: params.MinGasLimit, BaseFee: big.NewInt(7)})
+	}
+	check := func(wantPending int) {
+		t.Helper()
+		if pending, queued := pool.Stats(); pending != wantPending || queued != 0 {
+			t.Fatalf("pool content mismatch: have %d pending, %d queued, want %d, 0", pending, queued, wantPending)
+		}
+		if err := validatePoolInternals(pool); err != nil {
+			t.Fatalf("pool internal state corrupted: %v", err)
+		}
+	}
+	reset(8) // Next block is the last one before the fork
+	if err := pool.addRemoteSync(pricedTransaction(0, params.MaxTxGas+1, price, keys[0])); err != nil {
+		t.Errorf("high gas limit rejected before the fork: %v", err)
+	}
+	if err := pool.AddLocal(pricedTransaction(0, params.MaxTxGas+1, price, keys[1])); err != nil {
+		t.Errorf("high gas limit of local tx rejected before the fork: %v", err)
+	}
+	if err := pool.addRemoteSync(pricedTransaction(0, params.MaxTxGas, price, keys[2])); err != nil {
+		t.Errorf("maximum gas limit rejected before the fork: %v", err)
+	}
+	check(3)
+
+	reset(9) // Next block is the fork block
+	check(1)
+	if err := pool.addRemoteSync(pricedTransaction(0, params.MaxTxGas+1, price, keys[0])); !errors.Is(err, core.ErrTxGasLimitTooHigh) {
+		t.Errorf("high gas limit: have error %v, want %v", err, core.ErrTxGasLimitTooHigh)
+	}
+	if err := pool.addRemoteSync(pricedTransaction(0, params.MaxTxGas, price, keys[0])); err != nil {
+		t.Errorf("maximum gas limit rejected: %v", err)
+	}
+	check(2)
+
+	reset(8) // Going back before the fork lifts the restriction
+	if err := pool.AddLocal(pricedTransaction(0, params.MaxTxGas+1, price, keys[1])); err != nil {
+		t.Errorf("high gas limit rejected after rewinding the fork: %v", err)
+	}
+	check(3)
+}

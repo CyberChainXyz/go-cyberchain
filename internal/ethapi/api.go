@@ -1114,6 +1114,19 @@ func DoEstimateGas(ctx context.Context, b Backend, args TransactionArgs, blockNr
 		}
 		hi = block.GasLimit()
 	}
+	// Transactions can't use more gas than the maximum of EIP-7825.
+	if hi > params.MaxTxGas {
+		header, err := b.HeaderByNumberOrHash(ctx, blockNrOrHash)
+		if err != nil {
+			return 0, err
+		}
+		if header == nil {
+			return 0, errors.New("header not found")
+		}
+		if b.ChainConfig().IsHecate(header.Number) {
+			hi = params.MaxTxGas
+		}
+	}
 	// Normalize the max fee per gas the call is willing to spend.
 	var feeCap *big.Int
 	if args.GasPrice != nil && (args.MaxFeePerGas != nil || args.MaxPriorityFeePerGas != nil) {

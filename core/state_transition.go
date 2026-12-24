@@ -137,7 +137,8 @@ type Message struct {
 	AccessList types.AccessList
 
 	// When SkipAccountChecks is true, the message nonce is not checked against the
-	// account nonce in state. It also disables checking that the sender is an EOA.
+	// account nonce in state. It also disables checking that the sender is an EOA
+	// and that the gas limit is below the maximum for transactions.
 	// This field will be set to true for operations like RPC eth_call.
 	SkipAccountChecks bool
 }
@@ -268,6 +269,11 @@ func (st *StateTransition) preCheck() error {
 		if codeHash != (common.Hash{}) && codeHash != types.EmptyCodeHash {
 			return fmt.Errorf("%w: address %v, codehash: %s", ErrSenderNoEOA,
 				msg.From.Hex(), codeHash)
+		}
+		// Make sure that the gas limit is below the maximum of EIP-7825
+		if st.evm.ChainConfig().IsHecate(st.evm.Context.BlockNumber) && msg.GasLimit > params.MaxTxGas {
+			return fmt.Errorf("%w: address %v, gas limit: %d maximum: %d", ErrTxGasLimitTooHigh,
+				msg.From.Hex(), msg.GasLimit, params.MaxTxGas)
 		}
 	}
 

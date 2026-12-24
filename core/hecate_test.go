@@ -27,6 +27,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -197,19 +198,25 @@ func TestHecateBlockSize(t *testing.T) {
 		engine = ethash.NewFaker()
 		gspec  = &Genesis{
 			Config:   config,
-			GasLimit: params.MinGasLimit,
+			GasLimit: 2 * params.MinGasLimit,
 			BaseFee:  big.NewInt(params.InitialBaseFee),
 			Alloc:    GenesisAlloc{sender: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))}},
 		}
 	)
 	// generate returns blocks of which the given one has the given size
 	generate := func(number int, size uint64) types.Blocks {
-		data := size - 1000
+		const txs = 8
+		data := size/txs - 200
+		last := data
 		for {
 			_, blocks, _ := GenerateChainWithGenesis(gspec, engine, number, func(i int, b *BlockGen) {
-				if i == number-1 {
+				for n := uint64(0); i == number-1 && n < txs; n++ {
+					data := data
+					if n == txs-1 {
+						data = last
+					}
 					b.AddTx(types.MustSignNewTx(key, signer, &types.LegacyTx{
-						To: &sender, Gas: 40_000_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, data),
+						Nonce: n, To: &sender, Gas: 12_000_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, data),
 					}))
 				}
 			})
@@ -217,7 +224,7 @@ func TestHecateBlockSize(t *testing.T) {
 			if have == size {
 				return blocks
 			}
-			data += size - have
+			last += size - have
 		}
 	}
 	for _, tt := range []struct {
@@ -398,5 +405,62 @@ func TestHecateSelfdestruct(t *testing.T) {
 			}
 		}
 		chain.Stop()
+	}
+}
+
+// Tests that the gas limit of transactions is capped from the Hecate block on
+// (EIP-7825), but not for calls.
+func TestHecateTxGasLimit(t *testing.T) {
+	const fork = 2
+	var (
+		key, _ = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		sender = crypto.PubkeyToAddress(key.PublicKey)
+		config = hecateTestConfig(fork)
+		signer = types.LatestSigner(config)
+		engine = ethash.NewFaker()
+		gspec  = &Genesis{
+			Config:   config,
+			GasLimit: params.MinGasLimit,
+			BaseFee:  big.NewInt(params.InitialBaseFee),
+			Alloc:    GenesisAlloc{sender: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))}},
+		}
+	)
+	generate := func(gas ...uint64) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = r.(error)
+			}
+		}()
+		_, blocks, _ := GenerateChainWithGenesis(gspec, engine, len(gas), func(i int, b *BlockGen) {
+			b.AddTx(types.MustSignNewTx(key, signer, &types.LegacyTx{
+				Nonce: uint64(i), Gas: gas[i], To: &common.Address{0xaa}, GasPrice: big.NewInt(200 * params.GWei),
+			}))
+		})
+		chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), nil, gspec, nil, engine, vm.Config{}, nil, nil)
+		if err != nil {
+			return err
+		}
+		defer chain.Stop()
+		_, err = chain.InsertChain(blocks)
+		return err
+	}
+	if err := generate(params.MaxTxGas+1, params.MaxTxGas); err != nil {
+		t.Errorf("valid gas limits rejected: %v", err)
+	}
+	if err := generate(params.MaxTxGas, params.MaxTxGas+1); !errors.Is(err, ErrTxGasLimitTooHigh) {
+		t.Errorf("have error %v, want %v", err, ErrTxGasLimitTooHigh)
+	}
+	// Calls may use more gas
+	statedb, _ := state.New(types.EmptyRootHash, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
+	header := &types.Header{Number: big.NewInt(fork), Difficulty: big.NewInt(1), GasLimit: params.MinGasLimit, BaseFee: new(big.Int)}
+	evm := vm.NewEVM(NewEVMBlockContext(header, nil, &common.Address{}), vm.TxContext{GasPrice: new(big.Int)}, statedb, config, vm.Config{NoBaseFee: true})
+	for _, call := range []bool{true, false} {
+		msg := &Message{
+			To: &common.Address{0xaa}, Value: new(big.Int), GasLimit: params.MaxTxGas + 1, SkipAccountChecks: call,
+			GasPrice: new(big.Int), GasFeeCap: new(big.Int), GasTipCap: new(big.Int),
+		}
+		if _, err := ApplyMessage(evm, msg, new(GasPool).AddGas(params.MinGasLimit)); (err == nil) != call {
+			t.Errorf("call %v: have error %v", call, err)
+		}
 	}
 }

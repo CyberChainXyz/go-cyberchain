@@ -22,6 +22,7 @@ const (
 	GasLimitBoundDivisor uint64 = 1024               // The bound divisor of the gas limit, used in update calculations.
 	MinGasLimit          uint64 = 60000000           // Minimum the gas limit may ever be.
 	MaxGasLimit          uint64 = 0x7fffffffffffffff // Maximum the gas limit (2^63-1).
+	MaxTxGas             uint64 = 1 << 24            // Maximum gas limit of a transaction from Hecate on (EIP-7825).
 	GenesisGasLimit      uint64 = 120000000          // Gas limit of the Genesis block.
 
 	MaximumExtraDataSize  uint64 = 32    // Maximum size extra data may be after Genesis.

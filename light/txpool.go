@@ -71,6 +71,7 @@ type TxPool struct {
 	istanbul bool // Fork indicator whether we are in the istanbul stage.
 	eip2718  bool // Fork indicator whether we are in the eip2718 stage.
 	shanghai bool // Fork indicator whether we are in the shanghai stage.
+	hecate   bool // Fork indicator whether we are in the Hecate stage.
 }
 
 // TxRelayBackend provides an interface to the mechanism that forwards transactions to the
@@ -319,6 +320,7 @@ func (pool *TxPool) setNewHead(head *types.Header) {
 	pool.istanbul = pool.config.IsIstanbul(next)
 	pool.eip2718 = pool.config.IsBerlin(next)
 	pool.shanghai = pool.config.IsShanghai(uint64(time.Now().Unix())) || pool.config.IsHecate(next)
+	pool.hecate = pool.config.IsHecate(next)
 }
 
 // Stop stops the light transaction pool
@@ -365,6 +367,10 @@ func (pool *TxPool) validateTx(ctx context.Context, tx *types.Transaction) error
 		return core.ErrNonceTooLow
 	}
 
+	// Check the transaction doesn't exceed the gas limit for transactions
+	if pool.hecate && tx.Gas() > params.MaxTxGas {
+		return core.ErrTxGasLimitTooHigh
+	}
 	// Check the transaction doesn't exceed the current
 	// block limit gas.
 	header := pool.chain.GetHeaderByHash(pool.head)

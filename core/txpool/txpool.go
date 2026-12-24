@@ -255,6 +255,7 @@ type TxPool struct {
 	eip2718  atomic.Bool // Fork indicator whether we are using EIP-2718 type transactions.
 	eip1559  atomic.Bool // Fork indicator whether we are using EIP-1559 type transactions.
 	shanghai atomic.Bool // Fork indicator whether the Shanghai transaction rules (EIP-3860) apply, also set by Hecate.
+	hecate   atomic.Bool // Fork indicator whether we are in the Hecate stage.
 
 	minBaseFee *big.Int // Lowest base fee the next block may have, fee caps below it are unmineable (protected by mu)
 
@@ -621,6 +622,10 @@ func (pool *TxPool) validateTxBasics(tx *types.Transaction, local bool) error {
 	// transactions but may occur if you create a transaction using the RPC.
 	if tx.Value().Sign() < 0 {
 		return ErrNegativeValue
+	}
+	// Ensure the transaction doesn't exceed the gas limit for transactions.
+	if pool.hecate.Load() && tx.Gas() > params.MaxTxGas {
+		return fmt.Errorf("%w: gas limit %v maximum %v", core.ErrTxGasLimitTooHigh, tx.Gas(), params.MaxTxGas)
 	}
 	// Ensure the transaction doesn't exceed the current block limit gas.
 	if pool.currentMaxGas.Load() < tx.Gas() {
@@ -1403,21 +1408,41 @@ func (pool *TxPool) reset(oldHead, newHead *types.Header) {
 	pool.eip1559.Store(pool.chainconfig.IsLondon(next))
 	pool.shanghai.Store(pool.chainconfig.IsShanghai(uint64(time.Now().Unix())) || pool.chainconfig.IsHecate(next))
 
-	// If the minimum base fee was raised, drop everything that became unmineable
+	hecate := pool.chainconfig.IsHecate(next)
+	activated := !pool.hecate.Swap(hecate) && hecate
+
+	// If the minimum base fee was raised or the rules for transactions changed,
+	// drop everything that became unmineable
 	minBaseFee := pool.chainconfig.MinBaseFee(next)
 	raised := minBaseFee.Cmp(pool.minBaseFee) > 0
 	pool.minBaseFee = minBaseFee
-	if raised {
-		pool.dropBelowFeeCap(minBaseFee)
+	if raised || activated {
+		pool.dropUnmineable()
 	}
 }
 
-// dropBelowFeeCap removes all transactions, local ones included, which have a gas
-// fee cap below the given threshold. The caller must hold pool.mu.
-func (pool *TxPool) dropBelowFeeCap(threshold *big.Int) {
+// isUnmineable returns whether the transaction became invalid for the next block
+// with the activation of the Hecate fork. The caller must hold pool.mu.
+func (pool *TxPool) isUnmineable(tx *types.Transaction) bool {
+	if tx.GasFeeCapIntCmp(pool.minBaseFee) < 0 {
+		return true
+	}
+	if !pool.hecate.Load() {
+		return false
+	}
+	if tx.Gas() > params.MaxTxGas || (tx.To() == nil && len(tx.Data()) > params.MaxInitCodeSize) {
+		return true
+	}
+	intrGas, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.To() == nil, true, true, true)
+	return err != nil || tx.Gas() < intrGas
+}
+
+// dropUnmineable removes all transactions, local ones included, which became
+// invalid for the next block. The caller must hold pool.mu.
+func (pool *TxPool) dropUnmineable() {
 	var locals, remotes []common.Hash
 	pool.all.Range(func(hash common.Hash, tx *types.Transaction, local bool) bool {
-		if tx.GasFeeCapIntCmp(threshold) < 0 {
+		if pool.isUnmineable(tx) {
 			if local {
 				locals = append(locals, hash)
 			} else {
@@ -1435,7 +1460,7 @@ func (pool *TxPool) dropBelowFeeCap(threshold *big.Int) {
 		pool.removeTx(hash, true)
 	}
 	if dropped := len(locals) + len(remotes); dropped > 0 {
-		log.Info("Dropped transactions below minimum base fee", "count", dropped, "minimum", threshold)
+		log.Info("Dropped transactions which became unmineable", "count", dropped, "minbasefee", pool.minBaseFee)
 	}
 }
 

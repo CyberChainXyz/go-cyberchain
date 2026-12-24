@@ -152,6 +152,12 @@ func Transaction(ctx *cli.Context) error {
 				continue
 			}
 		}
+		// Validate the gas limit
+		if chainConfig.IsHecate(new(big.Int)) && tx.Gas() > params.MaxTxGas {
+			r.Error = core.ErrTxGasLimitTooHigh
+			results = append(results, r)
+			continue
+		}
 		// Validate <256bit fields
 		switch {
 		case tx.Nonce()+1 < tx.Nonce():
