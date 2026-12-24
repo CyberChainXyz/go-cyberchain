@@ -27,6 +27,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/consensus/ethash"
+	"github.com/ethereum/go-ethereum/consensus/misc"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -573,5 +574,90 @@ func TestHecateFloorDataGas(t *testing.T) {
 	// The gas limit has to cover the minimum
 	if _, err := generate(2, minimum-1); !errors.Is(err, ErrFloorDataGas) {
 		t.Errorf("have error %v, want %v", err, ErrFloorDataGas)
+	}
+}
+
+// Tests that the hashes of previous blocks are available in the history contract
+// from the Hecate block on (EIP-2935).
+func TestHecateBlockHashHistory(t *testing.T) {
+	const fork, head = 3, 8
+	var (
+		config = hecateTestConfig(fork)
+		engine = ethash.NewFaker()
+		gspec  = &Genesis{Config: config, GasLimit: params.MinGasLimit, BaseFee: big.NewInt(params.InitialBaseFee)}
+		addr   = params.HistoryStorageAddress
+	)
+	_, blocks, _ := GenerateChainWithGenesis(gspec, engine, head, nil)
+	chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), nil, gspec, nil, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chain.Stop()
+	if _, err := chain.InsertChain(blocks); err != nil {
+		t.Fatal(err)
+	}
+	statedb, _ := chain.StateAt(chain.GetHeaderByNumber(fork - 1).Root)
+	if statedb.Exist(addr) {
+		t.Error("contract exists before the fork")
+	}
+	statedb, _ = chain.State()
+	if !bytes.Equal(statedb.GetCode(addr), params.HistoryStorageCode) || statedb.GetNonce(addr) != 1 {
+		t.Error("contract missing after the fork")
+	}
+	// get calls the contract in the context of the given block
+	get := func(statedb *state.StateDB, number int64, input []byte) ([]byte, error) {
+		header := &types.Header{Number: big.NewInt(number), Difficulty: big.NewInt(1), BaseFee: new(big.Int)}
+		evm := vm.NewEVM(NewEVMBlockContext(header, nil, &common.Address{}), vm.TxContext{GasPrice: new(big.Int)}, statedb, config, vm.Config{})
+		ret, _, err := evm.StaticCall(vm.AccountRef(common.Address{0xaa}), addr, input, 100_000)
+		return ret, err
+	}
+	word := func(n int64) []byte { return common.BigToHash(big.NewInt(n)).Bytes() }
+	for n := int64(0); n < head; n++ {
+		want := common.Hash{} // Hashes before the parent of the fork block are not available
+		if n >= fork-1 {
+			want = chain.GetHeaderByNumber(uint64(n)).Hash()
+		}
+		if have, err := get(statedb, head, word(n)); err != nil || !bytes.Equal(have, want[:]) {
+			t.Errorf("hash of block %d: have %x (error %v), want %x", n, have, err, want)
+		}
+	}
+	for _, input := range [][]byte{word(head), word(head + 1), nil, word(1)[1:]} {
+		if have, err := get(statedb, head, input); !errors.Is(err, vm.ErrExecutionReverted) {
+			t.Errorf("input %x: have %x, error %v", input, have, err)
+		}
+	}
+	// Going around the buffer has the same result as calls by the system address,
+	// which is what the EIP describes.
+	var (
+		direct, _ = state.New(types.EmptyRootHash, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
+		called, _ = state.New(types.EmptyRootHash, state.NewDatabase(rawdb.NewMemoryDatabase()), nil)
+		system    = common.HexToAddress("0xfffffffffffffffffffffffffffffffffffffffe")
+		hash      = func(n int64) common.Hash { return crypto.Keccak256Hash(word(n)) }
+	)
+	called.SetCode(addr, params.HistoryStorageCode)
+	called.SetNonce(addr, 1)
+	const first, last = 8_100_000, 8_100_000 + params.HistoryServeWindow + 10
+	for n := int64(first); n <= last; n++ {
+		header := &types.Header{Number: big.NewInt(n), ParentHash: hash(n - 1), Difficulty: big.NewInt(1), BaseFee: new(big.Int)}
+		misc.StoreParentHash(config, header, direct)
+
+		evm := vm.NewEVM(NewEVMBlockContext(header, nil, &common.Address{}), vm.TxContext{GasPrice: new(big.Int)}, called, config, vm.Config{})
+		called.AddAddressToAccessList(addr)
+		if _, _, err := evm.Call(vm.AccountRef(system), addr, hash(n-1).Bytes(), 30_000_000, new(big.Int)); err != nil {
+			t.Fatal(err)
+		}
+		called.IntermediateRoot(true) // like at the end of a block
+	}
+	if have, want := direct.IntermediateRoot(true), called.IntermediateRoot(true); have != want {
+		t.Errorf("state root %x, want %x", have, want)
+	}
+	oldest := int64(last - params.HistoryServeWindow)
+	for _, n := range []int64{oldest, last - 1} {
+		if have, err := get(direct, last, word(n)); err != nil || common.BytesToHash(have) != hash(n) {
+			t.Errorf("hash of block %d: have %x, error %v", n, have, err)
+		}
+	}
+	if _, err := get(direct, last, word(oldest-1)); !errors.Is(err, vm.ErrExecutionReverted) {
+		t.Errorf("hash outside of the window: error %v", err)
 	}
 }

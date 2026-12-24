@@ -310,6 +310,8 @@ func GenerateChain(config *params.ChainConfig, parent *types.Block, engine conse
 		if config.DAOForkSupport && config.DAOForkBlock != nil && config.DAOForkBlock.Cmp(b.header.Number) == 0 {
 			misc.ApplyDAOHardFork(statedb)
 		}
+		misc.StoreParentHash(config, b.header, statedb)
+
 		// Execute any user modifications to the block
 		if gen != nil {
 			gen(i, b)

@@ -161,6 +161,11 @@ func (pre *Prestate) Apply(vmConfig vm.Config, chainConfig *params.ChainConfig,
 		chainConfig.DAOForkBlock.Cmp(new(big.Int).SetUint64(pre.Env.Number)) == 0 {
 		misc.ApplyDAOHardFork(statedb)
 	}
+	if pre.Env.Number > 0 {
+		if parent, ok := pre.Env.BlockHashes[math.HexOrDecimal64(pre.Env.Number-1)]; ok {
+			misc.StoreParentHash(chainConfig, &types.Header{Number: vmContext.BlockNumber, ParentHash: parent}, statedb)
+		}
+	}
 
 	for i, tx := range txs {
 		msg, err := core.TransactionToMessage(tx, signer, pre.Env.BaseFee)
