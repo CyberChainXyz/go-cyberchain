@@ -53,6 +53,7 @@ func TestHecateEVMActivation(t *testing.T) {
 		mcopyAddr  = common.HexToAddress("0xa3")
 		coinAddr   = common.HexToAddress("0xa4")
 		diffAddr   = common.HexToAddress("0xa5")
+		clzAddr    = common.HexToAddress("0xa6")
 	)
 	// ret stores the top of the stack in the slot given by the block number
 	ret := []byte{byte(vm.NUMBER), byte(vm.SSTORE), byte(vm.STOP)}
@@ -80,12 +81,14 @@ func TestHecateEVMActivation(t *testing.T) {
 				byte(vm.GAS), byte(vm.COINBASE), byte(vm.BALANCE), byte(vm.POP), byte(vm.GAS),
 				byte(vm.SWAP1), byte(vm.SUB))},
 			diffAddr: {Balance: new(big.Int), Code: code(byte(vm.DIFFICULTY))},
+			// CLZ(255)
+			clzAddr: {Balance: new(big.Int), Code: code(byte(vm.PUSH1), 255, 0x1e)},
 		},
 	}
 	var (
 		engine  = ethash.NewFaker()
 		signer  = types.LatestSigner(gspec.Config)
-		targets = []common.Address{push0Addr, tstoreAddr, tloadAddr, mcopyAddr, coinAddr, diffAddr}
+		targets = []common.Address{push0Addr, tstoreAddr, tloadAddr, mcopyAddr, clzAddr, coinAddr, diffAddr}
 		nonce   uint64
 	)
 	_, blocks, receipts := GenerateChainWithGenesis(gspec, engine, 4, func(i int, b *BlockGen) {
@@ -123,7 +126,7 @@ func TestHecateEVMActivation(t *testing.T) {
 			slotOf   = func(addr common.Address) uint64 { return statedb.GetState(addr, slot).Big().Uint64() }
 			statusOf = func(tx int) bool { return receipts[i][tx].Status == types.ReceiptStatusSuccessful }
 		)
-		for tx, want := range []uint64{1, 7, 1, 9} {
+		for tx, want := range []uint64{1, 7, 1, 9, 248} {
 			if statusOf(tx) != active {
 				t.Errorf("block %d: opcode test %d succeeded: %v, want %v", number, tx, !active, active)
 			}

@@ -863,7 +863,7 @@ func TestHecateInstructionSet(t *testing.T) {
 		num     = big.NewInt(10)
 		rules   = (&params.ChainConfig{HecateBlock: num}).Rules(num, false, 0)
 		london  = newLondonInstructionSet()
-		added   = map[OpCode]bool{0x5c: true, 0x5d: true, 0x5e: true, 0x5f: true}
+		added   = map[OpCode]bool{0x1e: true, 0x5c: true, 0x5d: true, 0x5e: true, 0x5f: true}
 		changed = map[OpCode]bool{CREATE: true, CREATE2: true, SELFDESTRUCT: true}
 	)
 	hecate, err := LookupInstructionSet(rules)
@@ -884,9 +884,43 @@ func TestHecateInstructionSet(t *testing.T) {
 			t.Errorf("%v (%#x): differs from London", op, i)
 		}
 	}
-	for op, name := range map[OpCode]string{0x5c: "TLOAD", 0x5d: "TSTORE", 0x5e: "MCOPY", 0x5f: "PUSH0"} {
+	for op, name := range map[OpCode]string{0x1e: "CLZ", 0x5c: "TLOAD", 0x5d: "TSTORE", 0x5e: "MCOPY", 0x5f: "PUSH0"} {
 		if op.String() != name || StringToOp(name) != op {
 			t.Errorf("opcode %#x: have name %v, want %v", byte(op), op, name)
+		}
+	}
+}
+
+// Tests CLZ with the test cases of EIP-7939.
+func TestOpCLZ(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  uint64
+	}{
+		{"0x0", 256},
+		{"0x8000000000000000000000000000000000000000000000000000000000000000", 0},
+		{"0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 0},
+		{"0x4000000000000000000000000000000000000000000000000000000000000000", 1},
+		{"0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 1},
+		{"0x1", 255},
+		{"0x10000000000000000", 191}, // across the 64 bit words
+		{"0xffffffffffffffff", 192},
+	} {
+		var (
+			env   = NewEVM(BlockContext{}, TxContext{}, nil, params.TestChainConfig, Config{})
+			stack = newstack()
+			pc    = uint64(0)
+		)
+		input, err := uint256.FromHex(tc.input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack.push(input)
+		if _, err := hecateInstructionSet[CLZ].execute(&pc, env.interpreter, &ScopeContext{nil, stack, nil}); err != nil {
+			t.Fatal(err)
+		}
+		if have := stack.pop(); stack.len() != 0 || !have.IsUint64() || have.Uint64() != tc.want {
+			t.Errorf("clz(%s): have %v, want %d", tc.input, &have, tc.want)
 		}
 	}
 }

@@ -90,6 +90,7 @@ func newHecateInstructionSet() JumpTable {
 	enable1153(&instructionSet) // Transient storage
 	enable5656(&instructionSet) // MCOPY instruction
 	enable6780(&instructionSet) // SELFDESTRUCT only in same transaction
+	enable7939(&instructionSet) // CLZ instruction
 	return validate(instructionSet)
 }
 
