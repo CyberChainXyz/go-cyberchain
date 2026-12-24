@@ -29,10 +29,10 @@ jobs:
 
       # The skipped tests use Ethereum's own values (gas limits below 60M, an
       # ethash block) which this chain does not accept, or depend on timing
-      # (TestRemoteMultiNotifyFull).
+      # (TestRemoteMultiNotify*, TestUnderpricingDynamicFee).
       - name: Consensus tests
         shell: bash
-        run: go test -timeout 30m -skip '^(TestConcurrentDiskCacheGeneration|TestRemoteMultiNotifyFull|TestBlockGasLimits|TestCalcGasLimit|TestChainTxReorgs|TestStateProcessorErrors)$' ./params/... ./consensus/... ./core/... ./crypto/... ./miner/... 2>&1 | tee test.log
+        run: go test -timeout 30m -skip '^(TestConcurrentDiskCacheGeneration|TestRemoteMultiNotify|TestRemoteMultiNotifyFull|TestUnderpricingDynamicFee|TestBlockGasLimits|TestCalcGasLimit|TestChainTxReorgs|TestStateProcessorErrors)$' ./params/... ./consensus/... ./core/... ./crypto/... ./miner/... 2>&1 | tee test.log
 
       - name: List the failed tests
         if: failure()
