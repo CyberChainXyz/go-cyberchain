@@ -289,6 +289,9 @@ func TestEthClient(t *testing.T) {
 		"TransactionSender": {
 			func(t *testing.T) { testTransactionSender(t, client) },
 		},
+		"BlockReceipts": {
+			func(t *testing.T) { testBlockReceipts(t, chain, client) },
+		},
 	}
 
 	t.Parallel()
@@ -709,4 +712,40 @@ func sendTransaction(ec *Client) error {
 		return err
 	}
 	return ec.SendTransaction(context.Background(), tx)
+}
+
+func testBlockReceipts(t *testing.T, chain []*types.Block, client *rpc.Client) {
+	get := func(block interface{}) (result []map[string]interface{}) {
+		t.Helper()
+		if err := client.Call(&result, "eth_getBlockReceipts", block); err != nil {
+			t.Fatalf("eth_getBlockReceipts(%v): %v", block, err)
+		}
+		return result
+	}
+	// All ways to refer to the block give the same result as single requests
+	var want []map[string]interface{}
+	for _, tx := range chain[2].Transactions() {
+		var receipt map[string]interface{}
+		if err := client.Call(&receipt, "eth_getTransactionReceipt", tx.Hash()); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, receipt)
+	}
+	if len(want) != 2 || want[1]["transactionHash"] != testTx2.Hash().Hex() {
+		t.Fatalf("unexpected receipts: %v", want)
+	}
+	for _, block := range []interface{}{"0x2", "latest", chain[2].Hash(), map[string]interface{}{"blockHash": chain[2].Hash()}} {
+		if have := get(block); !reflect.DeepEqual(have, want) {
+			t.Errorf("block %v: have %v\nwant %v", block, have, want)
+		}
+	}
+	// Blocks without transactions have an empty list, others none at all
+	if have := get("0x1"); have == nil || len(have) != 0 {
+		t.Errorf("empty block: have %v, want empty list", have)
+	}
+	for _, block := range []interface{}{"0x100", common.Hash{1}, "pending"} {
+		if have := get(block); have != nil {
+			t.Errorf("block %v: have %v, want null", block, have)
+		}
+	}
 }
