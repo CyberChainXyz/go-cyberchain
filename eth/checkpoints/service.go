@@ -43,7 +43,7 @@ const (
 const (
 	pollInterval = 2 * time.Minute  // a new checkpoint comes about every 10 minutes
 	staleAfter   = time.Hour        // warn if the chain grows, but there is no new checkpoint
-	staleBlocks  = 600              // blocks that must be missing a checkpoint for this warning
+	staleBlocks  = 240              // blocks that must be missing a checkpoint for this warning
 	warnInterval = 10 * time.Minute // between equal messages
 	maxDrop      = 1000             // blocks that a node drops without asking to follow a checkpoint
 )

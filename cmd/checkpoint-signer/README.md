@@ -1,6 +1,6 @@
 # checkpoint-signer
 
-Signs a block of the chain about every 10 minutes. Nodes that see enough signatures for a block do not accept a chain without
+Signs a block of the chain every 60 blocks. That is about every 13 minutes after the Hecate fork, with a block every 13 seconds. Nodes that see enough signatures for a block do not accept a chain without
 this block any more, even if it has more work. This protects against somebody who mines a longer chain in secret.
 
 What a signer needs:
@@ -32,12 +32,28 @@ and let the others replace the old one.
 
 ## Rules
 
-- Blocks with a number that can be divided by 120 are signed when 120 blocks are on top of them. All signers must use the same
+- Blocks with a number that can be divided by 60 are signed when 60 blocks are on top of them. All signers must use the same
   `--interval`.
 - A height is signed only once.
 - A block is only signed if it comes after the last signed block on the same chain. If the node has changed to another chain,
-  the program waits until enough other signers have signed on that chain. If this does not happen, the signers have to talk to
-  each other. There are no new checkpoints meanwhile, but the network goes on.
+  the program waits until enough other signers have signed on that chain. If this does not happen, see below. There are no new
+  checkpoints meanwhile, but the network goes on.
+
+## If the signers are split
+
+If the signers have signed different blocks, for example 4 against 3, no block gets enough signatures, and the log says
+`the node is not on the chain that was signed`. Then:
+
+1. **Talk to the other signers** over a channel where you know who is speaking. Find out why the chain has split, and agree on
+   one chain and on one block of it, with its number and hash. All of you must choose the same chain.
+2. Check that your own node is on this chain.
+3. If your program has signed another chain: stop it, and run it once with the same options and `--change-to NUMBER:HASH`.
+   It shows where the other signers are, checks the block, and exits.
+4. Start it again without `--change-to`.
+
+The change is refused if the old chain could still get a checkpoint, for example because some signers are offline. Wait for them
+then. The check believes what the other signers have published. **If one of them may be cheating, do not change:** in the worst
+case both chains get a checkpoint. The decision is recorded in the state file.
 
 ## Settings of a node
 

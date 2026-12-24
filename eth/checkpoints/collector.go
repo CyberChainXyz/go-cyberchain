@@ -240,6 +240,18 @@ func (c *Collector) Signed() []core.Checkpoint {
 	return list
 }
 
+// Votes returns the blocks that a signer has signed, as far as they are known.
+func (c *Collector) Votes(signer common.Address) map[uint64]common.Hash {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	votes := make(map[uint64]common.Hash)
+	for number, hash := range c.votes[signer] {
+		votes[number] = hash
+	}
+	return votes
+}
+
 // Status returns what is known about the signers.
 func (c *Collector) Status() []SignerStatus {
 	c.mu.Lock()

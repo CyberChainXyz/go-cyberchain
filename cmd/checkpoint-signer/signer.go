@@ -24,12 +24,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth/checkpoints"
 	"github.com/ethereum/go-ethereum/log"
+	"github.com/ethereum/go-ethereum/params"
 )
 
 // recordsKept is the number of signatures that stay in DNS. Signers do not reach the same height
@@ -53,6 +55,7 @@ type publisher interface {
 type others interface {
 	Poll(ctx context.Context) error
 	Signed() []core.Checkpoint
+	Votes(signer common.Address) map[uint64]common.Hash
 }
 
 // state is what must never be lost: with it, a signer never contradicts itself.
@@ -60,11 +63,20 @@ type state struct {
 	Genesis common.Hash
 	Signer  common.Address
 	Signed  []core.Checkpoint // the last ones, with the lowest number first
+	Changes []change          `json:",omitempty"` // to other chains, by hand
+}
+
+// change is the decision of the operator to go on signing on another chain.
+type change struct {
+	Time time.Time
+	From core.Checkpoint // the last block that was signed on the old chain
+	To   core.Checkpoint // a block of the new chain
 }
 
 type signer struct {
 	node      node
-	others    others // nil if the other signers are not configured
+	others    others
+	config    params.CheckpointSigners
 	publisher publisher
 	key       *ecdsa.PrivateKey
 	file      string
@@ -200,7 +212,13 @@ func (s *signer) next(ctx context.Context) (*core.Checkpoint, error) {
 		if err != nil {
 			return nil, err
 		}
-		if have != last.Hash {
+		if to := s.changedTo(last); to != nil {
+			if have, err := s.node.Hash(ctx, to.Number); err != nil {
+				return nil, err
+			} else if have != to.Hash {
+				return nil, fmt.Errorf("the node is not on the chain that was chosen by hand (block %d %v)", to.Number, to.Hash)
+			}
+		} else if have != last.Hash {
 			if err := s.maySwitch(ctx, last); err != nil {
 				return nil, err
 			}
@@ -218,9 +236,6 @@ func (s *signer) next(ctx context.Context) (*core.Checkpoint, error) {
 // can't get one any more. This rule is what keeps two chains from both getting checkpoints.
 func (s *signer) maySwitch(ctx context.Context, last core.Checkpoint) error {
 	stuck := fmt.Errorf("the node is not on the chain that was signed (block %d %v). Not signing until the other signers have agreed on the new chain", last.Number, last.Hash)
-	if s.others == nil {
-		return stuck
-	}
 	if err := s.others.Poll(ctx); err != nil {
 		return fmt.Errorf("%w (%v)", stuck, err)
 	}
@@ -234,4 +249,127 @@ func (s *signer) maySwitch(ctx context.Context, last core.Checkpoint) error {
 		}
 	}
 	return stuck
+}
+
+// changedTo returns the block that the operator has chosen after the last signature, if any.
+func (s *signer) changedTo(last core.Checkpoint) *core.Checkpoint {
+	if n := len(s.state.Changes); n > 0 && s.state.Changes[n-1].From == last {
+		return &s.state.Changes[n-1].To
+	}
+	return nil
+}
+
+// change lets the signer go on with another chain, although this chain has no checkpoint yet. It is
+// needed if the signers have signed different blocks and no block can get enough signatures.
+//
+// It is refused unless enough others have signed something else than the old chain, so that the
+// old chain can't get a checkpoint any more. This is weaker than the rule in maySwitch, because it
+// trusts these others. That is why a human has to decide, and the signers have to agree before.
+func (s *signer) change(ctx context.Context, to core.Checkpoint) error {
+	if len(s.state.Signed) == 0 {
+		return errors.New("nothing was signed yet, there is no chain to change from")
+	}
+	last := s.state.Signed[len(s.state.Signed)-1]
+	if old := s.changedTo(last); old != nil {
+		if *old == to {
+			return nil
+		}
+		return fmt.Errorf("block %d %v was already chosen, and nothing was signed since then", old.Number, old.Hash)
+	}
+	head, err := s.node.Head(ctx)
+	if err != nil {
+		return err
+	}
+	if have, err := s.node.Hash(ctx, last.Number); err != nil {
+		return err
+	} else if have == last.Hash {
+		return fmt.Errorf("the node is still on the chain that was signed (block %d), no change is needed", last.Number)
+	} else if have == (common.Hash{}) {
+		return fmt.Errorf("the chain of the node does not reach block %d, the last one that was signed", last.Number)
+	}
+	if to.Number < last.Number {
+		return fmt.Errorf("choose a block that is not below %d, the last one that was signed", last.Number)
+	}
+	if have, err := s.node.Hash(ctx, to.Number); err != nil {
+		return err
+	} else if have != to.Hash {
+		return fmt.Errorf("the node has another block at %d: %v", to.Number, have)
+	}
+	if head < to.Number+s.depth {
+		return fmt.Errorf("block %d is too new, it needs %d blocks on top of it", to.Number, s.depth)
+	}
+
+	if err := s.others.Poll(ctx); err != nil {
+		return fmt.Errorf("can't read what the others have signed: %w", err)
+	}
+	for _, cp := range s.others.Signed() {
+		if cp.Number > head {
+			return fmt.Errorf("block %d has a checkpoint already, but the node has not reached it", cp.Number)
+		}
+		if have, err := s.node.Hash(ctx, cp.Number); err != nil {
+			return err
+		} else if have != cp.Hash {
+			return fmt.Errorf("block %d %v has a checkpoint already, and it is not on the new chain", cp.Number, cp.Hash)
+		}
+	}
+	elsewhere := 0
+	for _, a := range s.config.Signers {
+		if a == s.state.Signer {
+			continue
+		}
+		where, err := s.position(ctx, a, last)
+		if err != nil {
+			return err
+		}
+		if where == onNewChain || where == onOtherChain {
+			elsewhere++
+		}
+		log.Info("Signer", "address", a, "position", where)
+	}
+	// With the signatures of all remaining signers, the old chain must stay below the threshold
+	if need := len(s.config.Signers) - s.config.Threshold + 1; elsewhere < need {
+		return fmt.Errorf("only %d other signers are known to have left the old chain, %d are needed. Otherwise both chains could get a checkpoint", elsewhere, need)
+	}
+	old := s.state.Changes
+	s.state.Changes = append(append([]change(nil), old...), change{time.Now().UTC(), last, to})
+	if err := s.save(); err != nil {
+		s.state.Changes = old
+		return err
+	}
+	return nil
+}
+
+// Where another signer is, seen from the last own signature.
+const (
+	unknown      = "unknown"
+	onOldChain   = "old chain"
+	onNewChain   = "new chain"
+	onOtherChain = "other chain"
+)
+
+func (s *signer) position(ctx context.Context, a common.Address, last core.Checkpoint) (string, error) {
+	votes, where, best := s.others.Votes(a), unknown, uint64(0)
+	own := make(map[uint64]common.Hash)
+	for _, cp := range s.state.Signed {
+		own[cp.Number] = cp.Hash
+	}
+	for number, hash := range votes {
+		if number < best {
+			continue // the newest signature that says something counts
+		}
+		have, err := s.node.Hash(ctx, number)
+		if err != nil {
+			return "", err
+		}
+		mine, signed := own[number]
+		switch {
+		case number >= last.Number && have == hash:
+			where, best = onNewChain, number
+		case signed && mine != hash:
+			where, best = onOtherChain, number
+		case signed && have != hash:
+			where, best = onOldChain, number
+		}
+	}
+	return where, nil
 }

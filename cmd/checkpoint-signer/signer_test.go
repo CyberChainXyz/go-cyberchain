@@ -114,7 +114,7 @@ func newTeam(t *testing.T, n, threshold int) *team {
 			file: filepath.Join(t.TempDir(), "state.json"), publisher: &fakePublisher{dns: tm.dns, domain: domain}})
 	}
 	for _, s := range tm.signers {
-		s.others = tm.collector(t)
+		s.others, s.config = tm.collector(t), tm.config
 		if err := s.load(base[0], true); err != nil {
 			t.Fatal(err)
 		}
@@ -225,10 +225,165 @@ func TestSwitch(t *testing.T) {
 	}
 }
 
+// split makes seven signers sign different chains, all at the same height.
+func split(t *testing.T, sizes ...int) (*team, []chain) {
+	tm := newTeam(t, 7, 5)
+	base, i := chain(nil).grow(15, 0), 0
+	var chains []chain
+	for b, size := range sizes {
+		chains = append(chains, base.grow(16, byte(b+1))) // up to block 30, so that 20 is signed
+		for ; size > 0; size-- {
+			tm.nodes[i].chain = chains[b]
+			if err := tm.signers[i].step(ctx); err != nil {
+				t.Fatal(err)
+			}
+			i++
+		}
+	}
+	return tm, chains
+}
+
+func (tm *team) signed(t *testing.T) []core.Checkpoint {
+	c := tm.collector(t)
+	c.Poll(ctx)
+	return c.Signed()
+}
+
+func block(c chain, n uint64) core.Checkpoint { return core.Checkpoint{Number: n, Hash: c[n]} }
+
+// The signers are split, no block gets enough signatures, and they decide by hand.
+func TestChangeByHand(t *testing.T) {
+	for _, sizes := range [][]int{{4, 3}, {3, 4}, {3, 2, 2}, {2, 2, 3}} {
+		tm, chains := split(t, sizes...)
+		if got := tm.signed(t); len(got) != 0 {
+			t.Fatal(sizes, "checkpoint of a split", got)
+		}
+		// All nodes arrive at the first chain, but the signers of the others stay where they are
+		winner := chains[0].grow(20, 1) // 50
+		for i, s := range tm.signers {
+			tm.nodes[i].chain = winner
+			if err := s.step(ctx); (err == nil) != (i < sizes[0]) {
+				t.Fatal(sizes, i, "wrong answer after the split", err)
+			}
+		}
+		if got := tm.signed(t); len(got) != 0 {
+			t.Fatal(sizes, "checkpoint without a decision", got)
+		}
+		// They agree on block 40
+		for i, s := range tm.signers[sizes[0]:] {
+			if err := s.change(ctx, block(winner, 40)); err != nil {
+				t.Fatal(sizes, i, err)
+			}
+			if err := s.change(ctx, block(winner, 40)); err != nil {
+				t.Fatal("not possible to repeat it", err)
+			}
+			if s.change(ctx, block(winner, 30)) == nil {
+				t.Fatal("changed the decision")
+			}
+			// It survives a restart
+			again := *s
+			again.state = state{}
+			if err := again.load(s.state.Genesis, false); err != nil {
+				t.Fatal(err)
+			}
+			*s = again
+			// If the node goes back to the old chain now, nothing is signed there
+			node := s.node.(*fakeNode)
+			node.chain = chains[1].grow(40, 2)
+			if len(sizes) == 2 && s.step(ctx) == nil {
+				t.Fatal("signed the old chain after the decision")
+			}
+			node.chain = winner
+			if err := s.step(ctx); err != nil {
+				t.Fatal(sizes, err)
+			}
+		}
+		got := tm.signed(t)
+		if len(got) != 1 || got[0] != block(winner, 40) {
+			t.Fatal(sizes, "no checkpoint after the decision", got)
+		}
+		// And everything goes on without help
+		winner = winner.grow(20, 1)
+		for i, s := range tm.signers {
+			tm.nodes[i].chain = winner
+			if err := s.step(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := tm.signed(t); got[len(got)-1] != block(winner, 60) {
+			t.Fatal(sizes, "stopped again", got)
+		}
+	}
+}
+
+func TestChangeRefused(t *testing.T) {
+	refused := func(tm *team, i int, to core.Checkpoint, want string) {
+		t.Helper()
+		before := len(tm.signers[i].state.Changes)
+		if err := tm.signers[i].change(ctx, to); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+		if len(tm.signers[i].state.Changes) != before {
+			t.Fatal("changed anyway")
+		}
+	}
+	tm, chains := split(t, 4, 3)
+	a, b := chains[0].grow(20, 1), chains[1].grow(20, 2)
+	refused(tm, 0, block(chains[0], 20), "no change is needed")
+	tm.nodes[0].chain = b
+	refused(tm, 0, block(a, 30), "another block")
+	refused(tm, 0, block(b, 10), "not below 20")
+	refused(tm, 0, block(b, 45), "too new")
+	tm.nodes[0].err = errors.New("syncing")
+	refused(tm, 0, block(b, 30), "syncing")
+	tm.nodes[0].err = nil
+	fresh := newTeam(t, 7, 5)
+	refused(fresh, 0, block(b, 30), "nothing was signed")
+
+	// Two are offline. They could still complete the old chain
+	tm, chains = split(t, 3, 2)
+	b = chains[1].grow(20, 2)
+	tm.nodes[0].chain = b
+	refused(tm, 0, block(b, 30), "only 2 other signers")
+
+	// The old chain is complete already
+	tm, chains = split(t, 5, 2)
+	b = chains[1].grow(20, 2)
+	tm.nodes[0].chain = b
+	refused(tm, 0, block(b, 30), "has a checkpoint already")
+
+	// Nothing can be read
+	tm, chains = split(t, 4, 3)
+	b = chains[1].grow(20, 2)
+	tm.nodes[0].chain = b
+	for d := range tm.dns {
+		delete(tm.dns, d)
+	}
+	refused(tm, 0, block(b, 30), "needed")
+}
+
+func TestParseBlock(t *testing.T) {
+	want := core.Checkpoint{Number: 120, Hash: common.Hash{1, 31: 2}}
+	if got, err := parseBlock(fmt.Sprintf("%d:%v", want.Number, want.Hash.Hex())); err != nil || got != want {
+		t.Fatal(got, err)
+	}
+	for _, bad := range []string{"", "120", "120:", "120:0x12", ":" + want.Hash.Hex(), "-1:" + want.Hash.Hex(), want.Hash.Hex()} {
+		if _, err := parseBlock(bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+}
+
 // Whatever the nodes see, two checkpoints never contradict each other, even if some signers sign
 // everything. The chains of the nodes change at random, much more often than in reality.
-func TestNeverTwoChains(t *testing.T) {
-	rounds, total := int64(5), 0
+func TestNeverTwoChains(t *testing.T) { neverTwoChains(t, false) }
+
+// The same with operators who change to the chain of their node whenever it is possible, even
+// without an agreement. This only works with signers that follow the rules.
+func TestNeverTwoChainsByHand(t *testing.T) { neverTwoChains(t, true) }
+
+func neverTwoChains(t *testing.T, byHand bool) {
+	rounds, total, changes := int64(5), 0, 0
 	if n, err := strconv.ParseInt(os.Getenv("ROUNDS"), 10, 64); err == nil {
 		rounds = n
 	}
@@ -238,6 +393,9 @@ func TestNeverTwoChains(t *testing.T) {
 		chains := []chain{chain(nil).grow(1, 0)}
 		observer := tm.collector(t)
 		traitors := r.Intn(3)
+		if byHand {
+			traitors = 0
+		}
 		var signed []core.Checkpoint
 		for round := 0; round < 60; round++ {
 			if r.Intn(6) == 0 && len(chains) < 5 { // a new branch
@@ -254,7 +412,7 @@ func TestNeverTwoChains(t *testing.T) {
 			}
 			for i, s := range tm.signers {
 				tm.nodes[i].chain = chains[main]
-				if r.Intn(4) == 0 {
+				if r.Intn(4) == 0 || byHand && r.Intn(3) > 0 {
 					tm.nodes[i].chain = chains[r.Intn(len(chains))]
 				}
 				if i < traitors {
@@ -265,7 +423,12 @@ func TestNeverTwoChains(t *testing.T) {
 						tm.dns[tm.config.Domains[i]] = append([]string{rec}, tm.dns[tm.config.Domains[i]]...)
 					}
 				} else if r.Intn(5) > 0 {
-					s.step(ctx)
+					if s.step(ctx) != nil && byHand && r.Intn(3) == 0 {
+						n := uint64(len(tm.nodes[i].chain)-1) - s.depth
+						if n < 1<<40 && s.change(ctx, block(tm.nodes[i].chain, n)) == nil {
+							changes++
+						}
+					}
 				}
 			}
 			observer.Poll(ctx)
@@ -284,6 +447,10 @@ func TestNeverTwoChains(t *testing.T) {
 			}
 		}
 	}
+	if byHand && changes < 5 {
+		t.Fatal("hardly any changes, the test means nothing", changes)
+	}
+	t.Log("changes:", changes, "checkpoints:", total)
 	if total < 30 {
 		t.Fatal("hardly any checkpoints, the test means nothing", total)
 	}
