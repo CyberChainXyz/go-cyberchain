@@ -254,3 +254,37 @@ func TestReadWriteGenesisAlloc(t *testing.T) {
 		}
 	}
 }
+
+// Tests that a database of CyberChain gets new forks even if no genesis is given, which is the case
+// with --cyber=false, while a private network keeps its own configuration.
+func TestSetupGenesisStoredConfig(t *testing.T) {
+	old := *params.CyberChainConfig
+	old.HecateBlock = nil
+	cyber := DefaultCyberGenesisBlock()
+	cyber.Config = &old
+	private := &Genesis{Config: params.TestChainConfig, BaseFee: big.NewInt(params.InitialBaseFee)}
+
+	for _, test := range []struct {
+		genesis *Genesis
+		want    *params.ChainConfig
+	}{
+		{cyber, params.CyberChainConfig},
+		{private, params.TestChainConfig},
+	} {
+		db := rawdb.NewMemoryDatabase()
+		hash := test.genesis.MustCommit(db).Hash()
+		config, stored, err := SetupGenesisBlock(db, trie.NewDatabase(db), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored != hash {
+			t.Errorf("wrong genesis %x, want %x", stored, hash)
+		}
+		if !reflect.DeepEqual(config, test.want) {
+			t.Errorf("wrong config %v, want %v", config, test.want)
+		}
+		if saved := rawdb.ReadChainConfig(db, hash); !reflect.DeepEqual(saved, test.want) {
+			t.Errorf("wrong config in the database %v, want %v", saved, test.want)
+		}
+	}
+}
