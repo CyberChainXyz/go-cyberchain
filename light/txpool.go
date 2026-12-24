@@ -72,6 +72,8 @@ type TxPool struct {
 	eip2718  bool // Fork indicator whether we are in the eip2718 stage.
 	shanghai bool // Fork indicator whether we are in the shanghai stage.
 	hecate   bool // Fork indicator whether we are in the Hecate stage.
+
+	minBaseFee *big.Int // Lowest base fee the next block may have, fee caps below it are unmineable
 }
 
 // TxRelayBackend provides an interface to the mechanism that forwards transactions to the
@@ -106,6 +108,7 @@ func NewTxPool(config *params.ChainConfig, chain *LightChain, relay TxRelayBacke
 		chainDb:     chain.Odr().Database(),
 		head:        chain.CurrentHeader().Hash(),
 		clearIdx:    chain.CurrentHeader().Number.Uint64(),
+		minBaseFee:  new(big.Int),
 	}
 	// Subscribe events from blockchain
 	pool.chainHeadSub = pool.chain.SubscribeChainHeadEvent(pool.chainHeadCh)
@@ -321,6 +324,7 @@ func (pool *TxPool) setNewHead(head *types.Header) {
 	pool.eip2718 = pool.config.IsBerlin(next)
 	pool.shanghai = pool.config.IsShanghai(uint64(time.Now().Unix())) || pool.config.IsHecate(next)
 	pool.hecate = pool.config.IsHecate(next)
+	pool.minBaseFee = pool.config.MinBaseFee(next)
 }
 
 // Stop stops the light transaction pool
@@ -356,6 +360,11 @@ func (pool *TxPool) validateTx(ctx context.Context, tx *types.Transaction) error
 		err  error
 	)
 
+	// Reject transactions that can never be mined because the protocol doesn't
+	// allow the base fee to drop to their fee cap.
+	if tx.GasFeeCapIntCmp(pool.minBaseFee) < 0 {
+		return fmt.Errorf("%w: gas fee cap %v below minimum base fee %v", txpool.ErrUnderpriced, tx.GasFeeCap(), pool.minBaseFee)
+	}
 	// Validate the transaction sender and it's sig. Throw
 	// if the from fields is invalid.
 	if from, err = types.Sender(pool.signer, tx); err != nil {

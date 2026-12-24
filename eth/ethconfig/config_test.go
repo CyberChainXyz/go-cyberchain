@@ -23,10 +23,10 @@ import (
 )
 
 // TestRPCTxFeeCap checks that the default fee cap leaves room for a transaction
-// using a full block at the default fee cap of the RPC API, which is twice the
+// using the maximum gas at the default fee cap of the RPC API, which is twice the
 // base fee, while the base fee is at the Hecate minimum.
 func TestRPCTxFeeCap(t *testing.T) {
-	fee := float64(Defaults.Miner.GasCeil) * 2 * params.HecateMinBaseFee / params.Ether
+	fee := float64(params.MaxTxGas) * 2 * params.HecateMinBaseFee / params.Ether
 	if Defaults.RPCTxFeeCap <= fee {
 		t.Errorf("default RPC fee cap too low: have %v, want more than %v", Defaults.RPCTxFeeCap, fee)
 	}
