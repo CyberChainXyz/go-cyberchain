@@ -75,6 +75,10 @@ const (
 
 	// staleThreshold is the maximum depth of the acceptable stale block.
 	staleThreshold = 7
+
+	// maxBlockSizeBufferZone is the distance blocks produced by the miner keep from
+	// params.MaxBlockSize. It leaves room for everything besides the transactions.
+	maxBlockSizeBufferZone = 1_000_000
 )
 
 var (
@@ -92,6 +96,7 @@ type environment struct {
 	ancestors mapset.Set[common.Hash] // ancestor set (used for checking uncle parent validity)
 	family    mapset.Set[common.Hash] // family set (used for checking uncle invalidity)
 	tcount    int                     // tx count in cycle
+	size      uint64                  // approximate size of the block, uncles excluded
 	gasPool   *core.GasPool           // available gas used to pack transactions
 	coinbase  common.Address
 
@@ -99,6 +104,13 @@ type environment struct {
 	txs      []*types.Transaction
 	receipts []*types.Receipt
 	uncles   map[common.Hash]*types.Header
+}
+
+// txFitsSize reports whether the transaction fits into the block size limit. It
+// applies before the Hecate fork too, because blocks which are too big for the
+// network are never of use to anyone.
+func (env *environment) txFitsSize(tx *types.Transaction) bool {
+	return env.size+tx.Size() < params.MaxBlockSize-maxBlockSizeBufferZone
 }
 
 // copy creates a deep copy of environment.
@@ -109,6 +121,7 @@ func (env *environment) copy() *environment {
 		ancestors: env.ancestors.Clone(),
 		family:    env.family.Clone(),
 		tcount:    env.tcount,
+		size:      env.size,
 		coinbase:  env.coinbase,
 		header:    types.CopyHeader(env.header),
 		receipts:  copyReceipts(env.receipts),
@@ -807,6 +820,7 @@ func (w *worker) makeEnv(parent *types.Header, header *types.Header, coinbase co
 		ancestors: mapset.NewSet[common.Hash](),
 		family:    mapset.NewSet[common.Hash](),
 		header:    header,
+		size:      uint64(header.Size()),
 		uncles:    make(map[common.Hash]*types.Header),
 	}
 	// when 08 is processed ancestors contain 07 (quick block)
@@ -873,6 +887,7 @@ func (w *worker) commitTransaction(env *environment, tx *types.Transaction) ([]*
 	}
 	env.txs = append(env.txs, tx)
 	env.receipts = append(env.receipts, receipt)
+	env.size += tx.Size()
 
 	return receipt.Logs, nil
 }
@@ -899,6 +914,12 @@ func (w *worker) commitTransactions(env *environment, txs *types.TransactionsByP
 		// Retrieve the next transaction and abort if all done.
 		tx := txs.Peek()
 		if tx == nil {
+			break
+		}
+		// If inclusion of the transaction would put the block size over the
+		// maximum we allow, don't add any more txs to the payload.
+		if !env.txFitsSize(tx) {
+			log.Trace("Not enough space left for transaction", "hash", tx.Hash(), "size", tx.Size(), "used", env.size)
 			break
 		}
 		// Error may be ignored here. The error has already been checked

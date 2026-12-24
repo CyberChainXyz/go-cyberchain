@@ -147,6 +147,60 @@ func TestHecateEVMActivation(t *testing.T) {
 	}
 }
 
+// Tests that the size of blocks is limited from the Hecate block on (EIP-7934).
+func TestHecateBlockSize(t *testing.T) {
+	const fork = 2
+	var (
+		key, _ = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		sender = crypto.PubkeyToAddress(key.PublicKey)
+		config = hecateTestConfig(fork)
+		signer = types.LatestSigner(config)
+		engine = ethash.NewFaker()
+		gspec  = &Genesis{
+			Config:   config,
+			GasLimit: params.MinGasLimit,
+			BaseFee:  big.NewInt(params.InitialBaseFee),
+			Alloc:    GenesisAlloc{sender: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))}},
+		}
+	)
+	// generate returns blocks of which the given one has the given size
+	generate := func(number int, size uint64) types.Blocks {
+		data := size - 1000
+		for {
+			_, blocks, _ := GenerateChainWithGenesis(gspec, engine, number, func(i int, b *BlockGen) {
+				if i == number-1 {
+					b.AddTx(types.MustSignNewTx(key, signer, &types.LegacyTx{
+						To: &sender, Gas: 40_000_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, data),
+					}))
+				}
+			})
+			have := blocks[number-1].Size()
+			if have == size {
+				return blocks
+			}
+			data += size - have
+		}
+	}
+	for _, tt := range []struct {
+		number int
+		size   uint64
+		want   error
+	}{
+		{fork - 1, params.MaxBlockSize + 1, nil},
+		{fork, params.MaxBlockSize, nil},
+		{fork, params.MaxBlockSize + 1, ErrBlockOversized},
+	} {
+		chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), nil, gspec, nil, engine, vm.Config{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chain.InsertChain(generate(tt.number, tt.size)); !errors.Is(err, tt.want) {
+			t.Errorf("block %d of %d bytes: have error %v, want %v", tt.number, tt.size, err, tt.want)
+		}
+		chain.Stop()
+	}
+}
+
 // Tests the init code rules of EIP-3860 around the Hecate block.
 func TestHecateInitCode(t *testing.T) {
 	const fork = 2

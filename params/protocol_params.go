@@ -128,6 +128,8 @@ const (
 	MaxCodeSize     = 24576           // Maximum bytecode to permit for a contract
 	MaxInitCodeSize = 2 * MaxCodeSize // Maximum initcode to permit in a creation transaction and create instructions
 
+	MaxBlockSize = 8_388_608 // Maximum size of an RLP-encoded block (EIP-7934), has to stay below the message limit of the eth protocol
+
 	// Precompiled contract gas prices
 
 	EcrecoverGas        uint64 = 3000 // Elliptic curve sender recovery gas price

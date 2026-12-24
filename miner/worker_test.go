@@ -664,3 +664,60 @@ func testGetSealingWork(t *testing.T, chainConfig *params.ChainConfig, engine co
 		}
 	}
 }
+
+// Tests that the miner leaves out transactions which would make the block too
+// big, no matter whether the size is limited by the protocol already.
+func TestBlockSizeLimit(t *testing.T) {
+	for _, fork := range []*big.Int{nil, big.NewInt(0)} {
+		config := *params.AllEthashProtocolChanges
+		config.CyberBlock, config.RiseBlock, config.HecateBlock = big.NewInt(0), big.NewInt(0), fork
+
+		engine := ethash.NewFaker()
+		db := rawdb.NewMemoryDatabase()
+		gspec := &core.Genesis{
+			Config:   &config,
+			GasLimit: params.MinGasLimit,
+			BaseFee:  big.NewInt(params.InitialBaseFee),
+			Alloc:    core.GenesisAlloc{testBankAddress: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))}},
+		}
+		chain, err := core.NewBlockChain(db, &core.CacheConfig{TrieDirtyDisabled: true}, gspec, nil, engine, vm.Config{}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := txpool.NewTxPool(testTxPoolConfig, &config, chain)
+
+		// These transactions fit into the gas limit, but not into the size limit
+		const count, size = 110, 130_800
+		txs := make([]*types.Transaction, count)
+		for i := range txs {
+			txs[i] = types.MustSignNewTx(testBankKey, types.HomesteadSigner{}, &types.LegacyTx{
+				Nonce: uint64(i), To: &testUserAddress, Gas: 545_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, size),
+			})
+		}
+		for i, err := range pool.AddLocals(txs) {
+			if err != nil {
+				t.Fatalf("transaction %d: %v", i, err)
+			}
+		}
+		w := newWorker(testConfig, &config, engine, &testWorkerBackend{db: db, chain: chain, txPool: pool, genesis: gspec}, new(event.TypeMux), nil, false)
+		w.setEtherbase(testBankAddress)
+
+		block, _, err := w.getSealingBlock(chain.CurrentBlock().Hash(), chain.CurrentBlock().Time+10, testBankAddress, common.Hash{}, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = (params.MaxBlockSize - maxBlockSizeBufferZone) / (size + 200)
+		if n := len(block.Transactions()); n < want-1 || n > want+1 {
+			t.Errorf("fork %v: block has %d transactions, want about %d", fork, n, want)
+		}
+		if block.Size() > params.MaxBlockSize {
+			t.Errorf("fork %v: block has %d bytes, limit is %d", fork, block.Size(), params.MaxBlockSize)
+		}
+		if _, err := chain.InsertChain(types.Blocks{block}); err != nil {
+			t.Errorf("fork %v: %v", fork, err)
+		}
+		w.close()
+		pool.Stop()
+		chain.Stop()
+	}
+}
