@@ -267,7 +267,7 @@ var (
 	CheckpointsFlag = &cli.StringFlag{
 		Name:     "checkpoints",
 		Usage:    `What to do with blocks that the checkpoint signers have signed: "enforce" (refuse chains without them), "warn" or "off"`,
-		Value:    string(checkpoints.Warn),
+		Value:    string(checkpoints.Enforce),
 		Category: flags.EthCategory,
 	}
 	CheckpointsSignersFlag = &cli.StringFlag{

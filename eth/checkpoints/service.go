@@ -37,7 +37,7 @@ type Mode string
 const (
 	Off     Mode = "off"     // do not ask for them, and forget the stored ones
 	Warn    Mode = "warn"    // only write to the log if the chain does not contain them
-	Enforce Mode = "enforce" // refuse chains that do not contain them
+	Enforce Mode = "enforce" // refuse chains that do not contain them (default)
 )
 
 const (
@@ -89,7 +89,7 @@ func New(config Config, bc *core.BlockChain, db ethdb.KeyValueStore) (service *S
 	switch config.Mode {
 	case Off, Warn, Enforce:
 	case "":
-		config.Mode = Warn
+		config.Mode = Enforce
 	default:
 		return nil, fmt.Errorf("unknown mode for checkpoints: %q", config.Mode)
 	}

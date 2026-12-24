@@ -208,7 +208,10 @@ func end(b []*types.Block) *types.Block { return b[len(b)-1] }
 func TestNetworkAttack(t *testing.T) {
 	n := newNetwork(t, 100, 200, 260)
 	a := n.start(checkpoints.Enforce, downloader.FullSync, false, n.common, n.honest[:190])
-	b := n.start(checkpoints.Enforce, downloader.FullSync, false)
+	b := n.start("", downloader.FullSync, false) // the default is to enforce
+	if s, err := checkpoints.New(checkpoints.Config{}, a.BlockChain(), a.ChainDb()); s != nil || err != nil {
+		t.Fatal("active without known signers", s, err)
+	}
 	old := n.start(checkpoints.Off, downloader.FullSync, false, n.common, n.honest[:190])
 	if _, err := a.APIBackend.HeaderByNumber(context.Background(), rpc.FinalizedBlockNumber); err == nil {
 		t.Fatal("finalized block without a checkpoint")

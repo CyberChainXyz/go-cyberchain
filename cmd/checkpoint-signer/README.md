@@ -59,8 +59,8 @@ case both chains get a checkpoint. The decision is recorded in the state file.
 
 | Flag | Meaning |
 | --- | --- |
-| `--checkpoints enforce` | refuse chains without the signed blocks, and serve the last one as the `finalized` block |
-| `--checkpoints warn` | only write to the log (default) |
+| `--checkpoints enforce` | refuse chains without the signed blocks, and serve the last one as the `finalized` block (default) |
+| `--checkpoints warn` | only write to the log |
 | `--checkpoints off` | ignore signatures and forget the stored checkpoints |
 | `--checkpoints.signers`, `.domains`, `.threshold` | use other signers than the built-in ones |
 | `--checkpoints.dns` | DNS servers to ask, if the usual ones are blocked |
