@@ -224,8 +224,7 @@ func TestNetworkAttack(t *testing.T) {
 
 	evil := n.start(checkpoints.Off, downloader.FullSync, false, n.common, n.attack)
 	for _, x := range []*testNode{a, b, old} {
-		x.connect(evil)
-		evil.connect(x)
+		x.connect(evil) // not from both sides, they could refuse each other and wait before the next try
 	}
 	n.wait("a node without checkpoints follows the attack", old.at(end(n.attack)))
 	b.stays()

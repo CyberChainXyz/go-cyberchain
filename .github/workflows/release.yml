@@ -11,6 +11,7 @@ permissions:
 jobs:
   build_release:
     strategy:
+      fail-fast: false # a missing runner must not stop the other packages
       matrix:
         os: [ubuntu-22.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}

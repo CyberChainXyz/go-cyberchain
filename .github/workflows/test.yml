@@ -34,11 +34,11 @@ jobs:
         shell: bash
         run: go test -timeout 30m -skip '^(TestConcurrentDiskCacheGeneration|TestRemoteMultiNotify|TestRemoteMultiNotifyFull|TestUnderpricingDynamicFee|TestBlockGasLimits|TestCalcGasLimit|TestChainTxReorgs|TestStateProcessorErrors)$' ./params/... ./consensus/... ./core/... ./crypto/... ./miner/... 2>&1 | tee test.log
 
-      # Starts real nodes, so only where ports and paths are no problem
-      - name: Command line tests
+      # These start real nodes or depend on the network, so one system is enough
+      - name: Node and command line tests
         if: runner.os == 'Linux'
         shell: bash
-        run: go test -timeout 10m ./cmd/geth/... ./cmd/checkpoint-signer/... 2>&1 | tee -a test.log
+        run: go test -timeout 20m ./eth/... ./les/... ./light/... ./p2p/... ./rpc/... ./node/... ./internal/... ./cmd/geth/... ./cmd/utils/... ./cmd/checkpoint-signer/... 2>&1 | tee -a test.log
 
       - name: List the failed tests
         if: failure()
