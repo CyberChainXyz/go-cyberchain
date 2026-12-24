@@ -555,8 +555,9 @@ func (h *handler) checkPeer(peer *eth.Peer) {
 			// Slow, or already disconnected. A peer that never answered can't be used for the
 			// sync. For others it does not matter, because the fork choice refuses a wrong chain.
 			peer.Log().Debug("Peer did not answer for the checkpoint", "number", cp.Number)
+			// Not removePeer, because the same node may have connected again since then.
 			if !registered.checked.Load() {
-				h.removePeer(peer.ID())
+				peer.Disconnect(p2p.DiscUselessPeer)
 			}
 		}
 	}()

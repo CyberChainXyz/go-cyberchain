@@ -259,3 +259,20 @@ func TestCheckpointsStored(t *testing.T) {
 		t.Fatal("wrong list", list)
 	}
 }
+
+// The state of the last common block is gone. The node still drops only the blocks above it.
+func TestFollowCheckpointWithoutState(t *testing.T) {
+	c := newCheckpointTest(t, 2*TriesInMemory, 2*TriesInMemory, 2*TriesInMemory)
+	c.insert(c.attack, nil)
+	if c.chain.HasState(last(c.common).Root()) {
+		t.Fatal("the state still exists, the test means nothing")
+	}
+	c.add(last(c.common), nil)
+	c.add(c.honest[9], nil)
+	if err := c.chain.FollowCheckpoint(1000); err != nil {
+		t.Fatal(err)
+	}
+	c.head(last(c.common))
+	c.insert(c.honest, nil)
+	c.head(last(c.honest))
+}

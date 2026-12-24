@@ -157,7 +157,7 @@ func (bc *BlockChain) CheckpointState(cp Checkpoint) CheckpointState {
 // blocks of the right chain are known, it becomes the canonical one. Otherwise the chain goes back
 // to the last point that is known to be right, and the sync has to continue from there.
 //
-// Not more than maxDrop blocks are dropped. The caller has to stop the downloader before.
+// Not more than maxDrop blocks are dropped, and none at all if there is an error. The caller has to stop the downloader before.
 func (bc *BlockChain) FollowCheckpoint(maxDrop uint64) error {
 	list := bc.Checkpoints()
 	if len(list) == 0 {
@@ -200,7 +200,34 @@ func (bc *BlockChain) FollowCheckpoint(maxDrop uint64) error {
 		}
 		log.Warn("Could not switch to the chain of the checkpoint, going back", "err", err)
 	}
+	// SetHead goes further down if the state of the target is gone, no matter how far
+	if err := bc.recoverState(target); err != nil {
+		return fmt.Errorf("can't restore the state of the last common block %d: %w", target, err)
+	}
 	return bc.SetHead(target)
+}
+
+// recoverState makes sure that the state of a canonical block is on the disk. If it is missing, the
+// blocks since the last one with a state are executed again.
+func (bc *BlockChain) recoverState(number uint64) error {
+	if !bc.chainmu.TryLock() {
+		return errChainStopped
+	}
+	defer bc.chainmu.Unlock()
+
+	block := bc.GetBlockByNumber(number)
+	if block == nil {
+		return errors.New("missing block")
+	}
+	if bc.HasState(block.Root()) {
+		return nil
+	}
+	log.Info("Restoring an old state, this can take some time", "number", number, "hash", block.Hash())
+	if _, err := bc.recoverAncestors(block); err != nil {
+		return err
+	}
+	// Without this, a block that is written before the chain goes back could remove the state again
+	return bc.triedb.Commit(block.Root(), false)
 }
 
 // bestKnownDescendant returns the block with the most work on top of the checkpoint, or the

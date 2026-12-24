@@ -758,3 +758,80 @@ func testBroadcastMalformedBlock(t *testing.T, protocol uint) {
 		}
 	}
 }
+
+// Tests that a peer which connects again is not dropped because its earlier connection never
+// answered the question for the signed checkpoint, while silent peers still are.
+func TestSignedCheckpointReconnect(t *testing.T) {
+	defer func(old time.Duration) { syncChallengeTimeout = old }(syncChallengeTimeout)
+	syncChallengeTimeout = 500 * time.Millisecond
+
+	handler := newTestHandler()
+	defer handler.close()
+	handler.handler.lastCheckpoint = func() (core.Checkpoint, bool) {
+		return core.Checkpoint{Number: 1000, Hash: common.Hash{1}}, true
+	}
+	var (
+		genesis = handler.chain.Genesis()
+		head    = handler.chain.CurrentBlock()
+		td      = handler.chain.GetTd(head.Hash(), head.Number.Uint64())
+	)
+	connect := func(answer bool) (hangup func(), done chan struct{}) {
+		t.Helper()
+		p2pLocal, p2pRemote := p2p.MsgPipe()
+		local := eth.NewPeer(eth.ETH66, p2p.NewPeerPipe(enode.ID{1}, "", nil, p2pLocal), p2pLocal, handler.txpool)
+		remote := eth.NewPeer(eth.ETH66, p2p.NewPeerPipe(enode.ID{2}, "", nil, p2pRemote), p2pRemote, handler.txpool)
+		t.Cleanup(func() {
+			p2pLocal.Close()
+			p2pRemote.Close()
+			local.Close()
+			remote.Close()
+		})
+		done = make(chan struct{})
+		go func() {
+			defer close(done)
+			handler.handler.runEthPeer(local, func(peer *eth.Peer) error {
+				return eth.Handle((*ethHandler)(handler.handler), peer)
+			})
+		}()
+		if err := remote.Handshake(1, td, head.Hash(), genesis.Hash(), forkid.NewIDWithChain(handler.chain), forkid.NewFilter(handler.chain)); err != nil {
+			t.Fatal(err)
+		}
+		msg, err := p2pRemote.ReadMsg()
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := new(eth.GetBlockHeadersPacket66)
+		if err := msg.Decode(request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Origin.Number != 1000 {
+			t.Fatal("wrong question", request)
+		}
+		if answer {
+			if err := remote.ReplyBlockHeadersRLP(request.RequestId, []rlp.RawValue{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return func() { p2pRemote.Close() }, done
+	}
+	wait := 2 * syncChallengeTimeout
+
+	hangup, done := connect(false)
+	hangup()
+	<-done
+	_, done = connect(true)
+	select {
+	case <-done:
+		t.Fatal("the new connection was dropped")
+	case <-time.After(wait):
+	}
+	handler.handler.removePeer(enode.ID{1}.String())
+	<-done
+
+	_, done = connect(false)
+	select {
+	case <-done:
+	case <-time.After(5 * wait):
+		t.Fatal("a silent peer was not dropped")
+	}
+}
