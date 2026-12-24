@@ -36,6 +36,18 @@ Going through all the possible command line flags is out of scope here (please c
 but we've enumerated a few common parameter combos to get you up to speed quickly
 on how you can run your own `ccx` instance.
 
+### Private networks
+
+```shell
+./ccx --datadir mychain init genesis.json
+./ccx --cyber=false --datadir mychain --networkid 1337
+```
+
+`--cyber` is on by default and stands for the CyberChain mainnet, so a private network needs `--cyber=false`. The gas limit
+of all blocks, including the genesis block, should be at least 60000000.
+
+For development, `./ccx --dev` starts a chain in memory with an unlocked account.
+
 
 ## Contribution
 

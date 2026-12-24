@@ -159,7 +159,7 @@ var (
 	}
 	CyberFlag = &cli.BoolFlag{
 		Name:     "cyber",
-		Usage:    "CyberChain mainnet",
+		Usage:    "CyberChain mainnet (use --cyber=false for a private network)",
 		Value:    true,
 		Category: flags.EthCategory,
 	}
@@ -1907,7 +1907,7 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 		}
 		cfg.Genesis = core.DefaultGoerliGenesisBlock()
 		SetDNSDiscoveryDefaults(cfg, params.GoerliGenesisHash)
-	case ctx.Bool(CyberFlag.Name):
+	case ctx.Bool(CyberFlag.Name) && !ctx.Bool(DeveloperFlag.Name): // on by default
 		if !ctx.IsSet(NetworkIdFlag.Name) {
 			cfg.NetworkId = 65535
 		}
@@ -2235,10 +2235,10 @@ func MakeGenesis(ctx *cli.Context) *core.Genesis {
 		genesis = core.DefaultRinkebyGenesisBlock()
 	case ctx.Bool(GoerliFlag.Name):
 		genesis = core.DefaultGoerliGenesisBlock()
-	case ctx.Bool(CyberFlag.Name):
-		genesis = core.DefaultCyberGenesisBlock()
 	case ctx.Bool(DeveloperFlag.Name):
 		Fatalf("Developer chains are ephemeral")
+	case ctx.Bool(CyberFlag.Name): // on by default
+		genesis = core.DefaultCyberGenesisBlock()
 	}
 	return genesis
 }

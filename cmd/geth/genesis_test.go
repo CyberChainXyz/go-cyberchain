@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/internal/cmdtest"
 )
 
 var customGenesisTests = []struct {
@@ -85,7 +87,7 @@ func TestCustomGenesis(t *testing.T) {
 		runGeth(t, "--datadir", datadir, "init", json).WaitExit()
 
 		// Query the custom genesis block
-		geth := runGeth(t, "--networkid", "1337", "--syncmode=full", "--cache", "16",
+		geth := runGeth(t, "--cyber=false", "--networkid", "1337", "--syncmode=full", "--cache", "16",
 			"--datadir", datadir, "--maxpeers", "0", "--port", "0", "--authrpc.port", "0",
 			"--nodiscover", "--nat", "none", "--ipcdisable",
 			"--exec", tt.query, "console")
@@ -135,7 +137,7 @@ func TestCustomBackend(t *testing.T) {
 			geth.ExpectExit()
 		}
 		{ // Exec + query
-			args := append(tt.execArgs, "--networkid", "1337", "--syncmode=full", "--cache", "16",
+			args := append(tt.execArgs, "--cyber=false", "--networkid", "1337", "--syncmode=full", "--cache", "16",
 				"--datadir", datadir, "--maxpeers", "0", "--port", "0", "--authrpc.port", "0",
 				"--nodiscover", "--nat", "none", "--ipcdisable",
 				"--exec", "eth.getBlock(0).nonce", "console")
@@ -189,5 +191,41 @@ func TestCustomBackend(t *testing.T) {
 		if err := testfunc(t, tt); err != nil {
 			t.Fatalf("test %d-leveldb: %v", i, err)
 		}
+	}
+}
+
+// Tests that a private network is only used with --cyber=false. Without the flag it is the same as
+// with --cyber.
+func TestCustomGenesisMismatch(t *testing.T) {
+	t.Parallel()
+	datadir := t.TempDir()
+	json := filepath.Join(datadir, "genesis.json")
+	if err := os.WriteFile(json, []byte(customGenesisTests[0].genesis), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGeth(t, "--datadir", datadir, "init", json).WaitExit()
+
+	for _, args := range [][]string{nil, {"--cyber"}} {
+		geth := runGeth(t, append(args, "--networkid", "1337", "--syncmode=full", "--cache", "16",
+			"--datadir", datadir, "--maxpeers", "0", "--port", "0", "--authrpc.port", "0",
+			"--nodiscover", "--nat", "none", "--ipcdisable",
+			"--exec", "eth.getBlock(0).nonce", "console")...)
+		geth.ExpectRegexp("database contains incompatible genesis .*\n")
+		geth.ExpectExit()
+	}
+}
+
+// Tests that the developer mode has an own chain, in memory and on the disk.
+func TestDeveloperMode(t *testing.T) {
+	t.Parallel()
+	datadir := t.TempDir()
+	for _, args := range [][]string{nil, {"--datadir", datadir}, {"--datadir", datadir}} {
+		// Not runGeth, because it always sets a data directory
+		geth := &testgeth{}
+		geth.TestCmd = cmdtest.NewTestCmd(t, geth)
+		geth.Run("geth-test", append(args, "--dev", "--cache", "16", "--authrpc.port", "0", "--ipcdisable",
+			"--exec", `eth.chainId() + " " + net.version + " " + eth.mining`, "console")...)
+		geth.ExpectRegexp(`"0x539 1337 true"`)
+		geth.ExpectExit()
 	}
 }
