@@ -64,6 +64,18 @@ func (b *EthAPIBackend) SetHead(number uint64) {
 	b.eth.blockchain.SetHead(number)
 }
 
+// finalHeader returns the last block that can't change any more. On a proof-of-work network this is
+// the last signed checkpoint, and there is none if checkpoints are not enforced.
+func (b *EthAPIBackend) finalHeader() (*types.Header, error) {
+	if _, ok := b.eth.checkpoints.Last(); !ok && !b.eth.Merger().TDDReached() {
+		return nil, errors.New("'finalized' tag not supported without enforced checkpoints")
+	}
+	if header := b.eth.blockchain.CurrentFinalBlock(); header != nil {
+		return header, nil
+	}
+	return nil, errors.New("finalized block not found")
+}
+
 func (b *EthAPIBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumber) (*types.Header, error) {
 	// Pending block is only known by the miner
 	if number == rpc.PendingBlockNumber {
@@ -75,14 +87,7 @@ func (b *EthAPIBackend) HeaderByNumber(ctx context.Context, number rpc.BlockNumb
 		return b.eth.blockchain.CurrentBlock(), nil
 	}
 	if number == rpc.FinalizedBlockNumber {
-		if !b.eth.Merger().TDDReached() {
-			return nil, errors.New("'finalized' tag not supported on pre-merge network")
-		}
-		block := b.eth.blockchain.CurrentFinalBlock()
-		if block != nil {
-			return block, nil
-		}
-		return nil, errors.New("finalized block not found")
+		return b.finalHeader()
 	}
 	if number == rpc.SafeBlockNumber {
 		if !b.eth.Merger().TDDReached() {
@@ -130,10 +135,10 @@ func (b *EthAPIBackend) BlockByNumber(ctx context.Context, number rpc.BlockNumbe
 		return b.eth.blockchain.GetBlock(header.Hash(), header.Number.Uint64()), nil
 	}
 	if number == rpc.FinalizedBlockNumber {
-		if !b.eth.Merger().TDDReached() {
-			return nil, errors.New("'finalized' tag not supported on pre-merge network")
+		header, err := b.finalHeader()
+		if err != nil {
+			return nil, err
 		}
-		header := b.eth.blockchain.CurrentFinalBlock()
 		return b.eth.blockchain.GetBlock(header.Hash(), header.Number.Uint64()), nil
 	}
 	if number == rpc.SafeBlockNumber {

@@ -87,6 +87,8 @@ type handlerConfig struct {
 	EventMux       *event.TypeMux            // Legacy event mux, deprecate for `feed`
 	Checkpoint     *params.TrustedCheckpoint // Hard coded checkpoint for sync challenges
 	RequiredBlocks map[uint64]common.Hash    // Hard coded map of required block hashes for sync challenges
+
+	LastCheckpoint func() (core.Checkpoint, bool) // Signed block that peers must have, if there is one
 }
 
 type handler struct {
@@ -116,6 +118,7 @@ type handler struct {
 	minedBlockSub *event.TypeMuxSubscription
 
 	requiredBlocks map[uint64]common.Hash
+	lastCheckpoint func() (core.Checkpoint, bool)
 
 	// channels for fetcher, syncer, txsyncLoop
 	quitSync chan struct{}
@@ -141,6 +144,7 @@ func newHandler(config *handlerConfig) (*handler, error) {
 		peers:          newPeerSet(),
 		merger:         config.Merger,
 		requiredBlocks: config.RequiredBlocks,
+		lastCheckpoint: config.LastCheckpoint,
 		quitSync:       make(chan struct{}),
 	}
 	if config.Sync == downloader.FullSync {
@@ -481,8 +485,81 @@ func (h *handler) runEthPeer(peer *eth.Peer, handler eth.Handler) error {
 			}
 		}(number, hash, req)
 	}
+	h.checkPeer(peer)
+
 	// Handle incoming messages until the connection is torn down
 	return handler(peer)
+}
+
+// checkPeers asks all peers for the block of the last signed checkpoint.
+func (h *handler) checkPeers() {
+	for _, peer := range h.peers.all() {
+		h.checkPeer(peer)
+	}
+}
+
+// hasCheckpoint returns whether peers are compared with a signed checkpoint.
+func (h *handler) hasCheckpoint() bool {
+	if h.lastCheckpoint == nil {
+		return false
+	}
+	_, ok := h.lastCheckpoint()
+	return ok
+}
+
+// checkPeer asks a peer for the block of the last signed checkpoint and drops the peer if it has
+// another block at this height. Peers that have not reached this height are fine.
+func (h *handler) checkPeer(peer *eth.Peer) {
+	if h.lastCheckpoint == nil {
+		return
+	}
+	cp, ok := h.lastCheckpoint()
+	if !ok {
+		return
+	}
+	registered := h.peers.peer(peer.ID())
+	if registered == nil {
+		return // The peer is gone
+	}
+	resCh := make(chan *eth.Response)
+	req, err := peer.RequestHeadersByNumber(cp.Number, 1, 0, false, resCh)
+	if err != nil {
+		return
+	}
+	go func() {
+		defer req.Close()
+
+		timeout := time.NewTimer(syncChallengeTimeout)
+		defer timeout.Stop()
+
+		select {
+		case res := <-resCh:
+			headers := ([]*types.Header)(*res.Res.(*eth.BlockHeadersPacket))
+			if len(headers) > 1 {
+				res.Done <- errors.New("too many headers in checkpoint response")
+				return
+			}
+			if len(headers) == 1 && headers[0].Hash() != cp.Hash {
+				peer.Log().Info("Peer has another block than the signed checkpoint, dropping", "number", cp.Number, "hash", headers[0].Hash(), "want", cp.Hash)
+				if registered.checked.Swap(false) {
+					h.downloader.Cancel() // It may be the one we are syncing with
+				}
+				res.Done <- errors.New("checkpoint mismatch")
+				return
+			}
+			res.Done <- nil
+			if !registered.checked.Swap(true) {
+				h.chainSync.handlePeerEvent(peer)
+			}
+		case <-timeout.C:
+			// Slow, or already disconnected. A peer that never answered can't be used for the
+			// sync. For others it does not matter, because the fork choice refuses a wrong chain.
+			peer.Log().Debug("Peer did not answer for the checkpoint", "number", cp.Number)
+			if !registered.checked.Load() {
+				h.removePeer(peer.ID())
+			}
+		}
+	}()
 }
 
 // runSnapExtension registers a `snap` peer into the joint eth/snap peerset and

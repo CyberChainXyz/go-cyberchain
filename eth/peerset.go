@@ -230,8 +230,9 @@ func (ps *peerSet) snapLen() int {
 }
 
 // peerWithHighestTD retrieves the known peer with the currently highest total
-// difficulty, but below the given PoS switchover threshold.
-func (ps *peerSet) peerWithHighestTD() *eth.Peer {
+// difficulty, but below the given PoS switchover threshold. If onlyChecked is set,
+// peers that have not been compared with the signed checkpoint yet are left out.
+func (ps *peerSet) peerWithHighestTD(onlyChecked bool) *eth.Peer {
 	ps.lock.RLock()
 	defer ps.lock.RUnlock()
 
@@ -240,11 +241,26 @@ func (ps *peerSet) peerWithHighestTD() *eth.Peer {
 		bestTd   *big.Int
 	)
 	for _, p := range ps.peers {
+		if onlyChecked && !p.checked.Load() {
+			continue
+		}
 		if _, td := p.Head(); bestPeer == nil || td.Cmp(bestTd) > 0 {
 			bestPeer, bestTd = p.Peer, td
 		}
 	}
 	return bestPeer
+}
+
+// all returns the connected peers.
+func (ps *peerSet) all() []*eth.Peer {
+	ps.lock.RLock()
+	defer ps.lock.RUnlock()
+
+	list := make([]*eth.Peer, 0, len(ps.peers))
+	for _, p := range ps.peers {
+		list = append(list, p.Peer)
+	}
+	return list
 }
 
 // close disconnects all peers.

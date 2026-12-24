@@ -17,6 +17,8 @@
 package eth
 
 import (
+	"sync/atomic"
+
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/eth/protocols/snap"
 )
@@ -31,6 +33,8 @@ type ethPeerInfo struct {
 type ethPeer struct {
 	*eth.Peer
 	snapExt *snapPeer // Satellite `snap` connection
+
+	checked atomic.Bool // Whether the peer has the last signed checkpoint, or has not reached it
 }
 
 // info gathers and returns some `eth` protocol metadata known about a peer.

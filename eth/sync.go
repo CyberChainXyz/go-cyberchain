@@ -179,7 +179,10 @@ func (cs *chainSyncer) nextSyncOp() *chainSyncOp {
 	// We have enough peers, pick the one with the highest TD, but avoid going
 	// over the terminal total difficulty. Above that we expect the consensus
 	// clients to direct the chain head to sync to.
-	peer := cs.handler.peers.peerWithHighestTD()
+	//
+	// A peer that is going to be dropped because of the signed checkpoint must not be
+	// picked, because the sync would hang until the timeout.
+	peer := cs.handler.peers.peerWithHighestTD(cs.handler.hasCheckpoint())
 	if peer == nil {
 		return nil
 	}

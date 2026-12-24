@@ -48,6 +48,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/eth"
 	ethcatalyst "github.com/ethereum/go-ethereum/eth/catalyst"
+	"github.com/ethereum/go-ethereum/eth/checkpoints"
 	"github.com/ethereum/go-ethereum/eth/downloader"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/eth/filters"
@@ -261,6 +262,32 @@ var (
 	EthRequiredBlocksFlag = &cli.StringFlag{
 		Name:     "eth.requiredblocks",
 		Usage:    "Comma separated block number-to-hash mappings to require for peering (<number>=<hash>)",
+		Category: flags.EthCategory,
+	}
+	CheckpointsFlag = &cli.StringFlag{
+		Name:     "checkpoints",
+		Usage:    `What to do with blocks that the checkpoint signers have signed: "enforce" (refuse chains without them), "warn" or "off"`,
+		Value:    string(checkpoints.Warn),
+		Category: flags.EthCategory,
+	}
+	CheckpointsSignersFlag = &cli.StringFlag{
+		Name:     "checkpoints.signers",
+		Usage:    "Comma separated addresses of the checkpoint signers (replaces the built-in ones)",
+		Category: flags.EthCategory,
+	}
+	CheckpointsDomainsFlag = &cli.StringFlag{
+		Name:     "checkpoints.domains",
+		Usage:    "Comma separated domains with the TXT records of the signers (replaces the built-in ones)",
+		Category: flags.EthCategory,
+	}
+	CheckpointsThresholdFlag = &cli.IntFlag{
+		Name:     "checkpoints.threshold",
+		Usage:    "Number of signatures a checkpoint needs, more than two thirds of the signers",
+		Category: flags.EthCategory,
+	}
+	CheckpointsDNSFlag = &cli.StringFlag{
+		Name:     "checkpoints.dns",
+		Usage:    "Comma separated DNS servers (ip:port) to ask for checkpoints, instead of the one of the computer and some public ones",
 		Category: flags.EthCategory,
 	}
 	LegacyWhitelistFlag = &cli.StringFlag{
@@ -1738,6 +1765,32 @@ func CheckExclusive(ctx *cli.Context, args ...interface{}) {
 	}
 }
 
+func setCheckpoints(ctx *cli.Context, cfg *ethconfig.Config) {
+	if ctx.IsSet(CheckpointsFlag.Name) {
+		cfg.Checkpoints.Mode = checkpoints.Mode(ctx.String(CheckpointsFlag.Name))
+	}
+	if ctx.IsSet(CheckpointsDNSFlag.Name) {
+		cfg.Checkpoints.Nameservers = SplitAndTrim(ctx.String(CheckpointsDNSFlag.Name))
+	}
+	if !ctx.IsSet(CheckpointsSignersFlag.Name) && !ctx.IsSet(CheckpointsDomainsFlag.Name) && !ctx.IsSet(CheckpointsThresholdFlag.Name) {
+		return
+	}
+	signers := &params.CheckpointSigners{
+		Domains:   SplitAndTrim(ctx.String(CheckpointsDomainsFlag.Name)),
+		Threshold: ctx.Int(CheckpointsThresholdFlag.Name),
+	}
+	for _, s := range SplitAndTrim(ctx.String(CheckpointsSignersFlag.Name)) {
+		if !common.IsHexAddress(s) {
+			Fatalf("Invalid address of a checkpoint signer: %s", s)
+		}
+		signers.Signers = append(signers.Signers, common.HexToAddress(s))
+	}
+	if err := checkpoints.ValidateSigners(signers); err != nil {
+		Fatalf("%v", err)
+	}
+	cfg.Checkpoints.Signers = signers
+}
+
 // SetEthConfig applies eth-related command line flags to the config.
 func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	// Avoid conflicting network flags
@@ -1757,6 +1810,7 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 	setEthash(ctx, cfg)
 	setMiner(ctx, &cfg.Miner)
 	setRequiredBlocks(ctx, cfg)
+	setCheckpoints(ctx, cfg)
 	setLes(ctx, cfg)
 
 	// Cap the cache allowance and tune the garbage collector

@@ -38,6 +38,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
+	"github.com/ethereum/go-ethereum/eth/checkpoints"
 	"github.com/ethereum/go-ethereum/eth/downloader"
 	"github.com/ethereum/go-ethereum/eth/ethconfig"
 	"github.com/ethereum/go-ethereum/eth/gasprice"
@@ -84,6 +85,8 @@ type Ethereum struct {
 	bloomRequests     chan chan *bloombits.Retrieval // Channel receiving bloom data retrieval requests
 	bloomIndexer      *core.ChainIndexer             // Bloom indexer operating during block imports
 	closeBloomHandler chan struct{}
+
+	checkpoints *checkpoints.Service // nil if they are off
 
 	APIBackend *EthAPIBackend
 
@@ -202,6 +205,9 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 	if err != nil {
 		return nil, err
 	}
+	if eth.checkpoints, err = checkpoints.New(config.Checkpoints, eth.blockchain, chainDb); err != nil {
+		return nil, err
+	}
 	eth.bloomIndexer.Start(eth.blockchain)
 
 	if config.TxPool.Journal != "" {
@@ -226,8 +232,13 @@ func New(stack *node.Node, config *ethconfig.Config) (*Ethereum, error) {
 		EventMux:       eth.eventMux,
 		Checkpoint:     checkpoint,
 		RequiredBlocks: config.RequiredBlocks,
+		LastCheckpoint: eth.checkpoints.Last,
 	}); err != nil {
 		return nil, err
+	}
+	if eth.checkpoints != nil {
+		eth.checkpoints.StopSync = eth.handler.downloader.Cancel
+		eth.checkpoints.OnNew = eth.handler.checkPeers
 	}
 
 	eth.miner = miner.New(eth, &config.Miner, eth.blockchain.Config(), eth.EventMux(), eth.engine, eth.isLocalBlock)
@@ -515,6 +526,9 @@ func (s *Ethereum) Start() error {
 	}
 	// Start the networking layer and the light server if requested
 	s.handler.Start(maxPeers)
+	if s.checkpoints != nil {
+		s.checkpoints.Start()
+	}
 	return nil
 }
 
@@ -524,6 +538,9 @@ func (s *Ethereum) Stop() error {
 	// Stop all the peer-related stuff first.
 	s.ethDialCandidates.Close()
 	s.snapDialCandidates.Close()
+	if s.checkpoints != nil {
+		s.checkpoints.Stop()
+	}
 	s.handler.Stop()
 
 	// Then stop everything else.
