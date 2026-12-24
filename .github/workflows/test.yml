@@ -25,3 +25,9 @@ jobs:
 
       - name: Test with the Go CLI
         run: go test ./core/ -run '.*Genesis.*' -v
+
+      # The skipped tests use Ethereum's own values (gas limits below 60M, an
+      # ethash block) which this chain does not accept, or depend on timing
+      # (TestRemoteMultiNotifyFull).
+      - name: Consensus tests
+        run: go test -timeout 30m -skip '^(TestConcurrentDiskCacheGeneration|TestRemoteMultiNotifyFull|TestBlockGasLimits|TestCalcGasLimit|TestChainTxReorgs|TestStateProcessorErrors)$' ./params/... ./consensus/... ./core/... ./crypto/... ./miner/...
