@@ -18,6 +18,7 @@ package light
 
 import (
 	"context"
+	"errors"
 	"math"
 	"math/big"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/ethereum/go-ethereum/consensus/ethash"
 	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
+	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
@@ -143,4 +145,56 @@ func TestTxPool(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Tests that transactions which can never pay the minimum base fee are refused from Hecate on.
+func TestTxPoolMinBaseFee(t *testing.T) {
+	config := *params.TestChainConfig
+	config.CyberBlock, config.RiseBlock, config.HecateBlock = big.NewInt(0), big.NewInt(0), big.NewInt(2)
+	var (
+		sdb   = rawdb.NewMemoryDatabase()
+		ldb   = rawdb.NewMemoryDatabase()
+		gspec = &core.Genesis{
+			Config:   &config,
+			Alloc:    core.GenesisAlloc{testBankAddress: {Balance: big.NewInt(params.Ether)}},
+			BaseFee:  big.NewInt(params.InitialBaseFee),
+			GasLimit: params.MinGasLimit,
+		}
+	)
+	blockchain, err := core.NewBlockChain(sdb, nil, gspec, nil, ethash.NewFullFaker(), vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blockchain.Stop()
+	_, blocks, _ := core.GenerateChainWithGenesis(gspec, ethash.NewFaker(), 1, nil)
+	if _, err := blockchain.InsertChain(blocks); err != nil {
+		t.Fatal(err)
+	}
+	gspec.MustCommit(ldb)
+	odr := &testOdr{sdb: sdb, ldb: ldb, serverState: blockchain.StateCache(), indexerConfig: TestClientIndexerConfig}
+	lightchain, err := NewLightChain(odr, &config, ethash.NewFullFaker(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := NewTxPool(&config, lightchain, &testTxRelay{})
+	defer pool.Stop()
+
+	check := func(fee int64, want error) {
+		t.Helper()
+		tx := types.MustSignNewTx(testBankKey, types.LatestSigner(&config), &types.DynamicFeeTx{
+			ChainID: config.ChainID, To: &acc1Addr, Gas: params.TxGas, GasFeeCap: big.NewInt(fee), GasTipCap: new(big.Int),
+		})
+		pool.mu.RLock()
+		defer pool.mu.RUnlock()
+		if err := pool.validateTx(context.Background(), tx); !errors.Is(err, want) {
+			t.Fatalf("fee cap %d: got error %v, want %v", fee, err, want)
+		}
+	}
+	check(params.HecateMinBaseFee-1, nil) // the next block is before the fork
+	if _, err := lightchain.InsertHeaderChain([]*types.Header{blocks[0].Header()}, 1); err != nil {
+		t.Fatal(err)
+	}
+	pool.setNewHead(blocks[0].Header()) // the event loop does the same, but some time later
+	check(params.HecateMinBaseFee-1, txpool.ErrUnderpriced)
+	check(params.HecateMinBaseFee, nil)
 }

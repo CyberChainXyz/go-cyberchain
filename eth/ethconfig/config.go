@@ -90,7 +90,7 @@ var Defaults = Config{
 	RPCGasCap:               50000000,
 	RPCEVMTimeout:           5 * time.Second,
 	GPO:                     FullNodeGPO,
-	RPCTxFeeCap:             15, // 15 ether, fits a full block at twice the Hecate minimum base fee
+	RPCTxFeeCap:             4, // 4 ether, fits the largest transaction (EIP-7825) at twice the Hecate minimum base fee
 }
 
 func init() {
