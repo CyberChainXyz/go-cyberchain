@@ -17,6 +17,7 @@
 package core
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -274,12 +275,16 @@ func TestHecateInitCode(t *testing.T) {
 			return
 		}
 		b.AddTx(create(1, params.MaxInitCodeSize))
+		b.AddTx(create(2, 1024))
 	})
 	base := params.TxGasContractCreation
 	if have, want := receipts[0][0].GasUsed, base+(params.MaxInitCodeSize+1)*params.TxDataZeroGas; have != want {
 		t.Errorf("before fork: gas used %d, want %d", have, want)
 	}
-	if have, want := receipts[1][0].GasUsed, base+params.MaxInitCodeSize*(params.TxDataZeroGas)+params.MaxInitCodeSize/32*params.InitCodeWordGas; have != want {
+	if have, want := receipts[1][0].GasUsed, params.TxGas+params.MaxInitCodeSize*params.TxCostFloorPerToken; have != want {
+		t.Errorf("after fork: gas used %d, want %d", have, want) // the minimum of EIP-7623 is higher
+	}
+	if have, want := receipts[1][1].GasUsed, base+1024*params.TxDataZeroGas+1024/32*params.InitCodeWordGas; have != want {
 		t.Errorf("after fork: gas used %d, want %d", have, want)
 	}
 	// One byte above the limit is invalid from the fork block on
@@ -462,5 +467,111 @@ func TestHecateTxGasLimit(t *testing.T) {
 		if _, err := ApplyMessage(evm, msg, new(GasPool).AddGas(params.MinGasLimit)); (err == nil) != call {
 			t.Errorf("call %v: have error %v", call, err)
 		}
+	}
+}
+
+// Tests the minimum price of transaction data around the Hecate block (EIP-7623).
+func TestHecateFloorDataGas(t *testing.T) {
+	const fork = 2
+	var (
+		key, _  = crypto.HexToECDSA("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291")
+		sender  = crypto.PubkeyToAddress(key.PublicKey)
+		burner  = common.HexToAddress("0xb1") // Uses gas for 100 storage writes
+		cleaner = common.HexToAddress("0xb2") // Clears a storage slot, which gives a refund
+		config  = hecateTestConfig(fork)
+		signer  = types.LatestSigner(config)
+		engine  = ethash.NewFaker()
+	)
+	var burn []byte
+	for i := byte(1); i <= 100; i++ {
+		burn = append(burn, byte(vm.PUSH1), 1, byte(vm.PUSH1), i, byte(vm.SSTORE))
+	}
+	gspec := &Genesis{
+		Config:   config,
+		GasLimit: params.MinGasLimit,
+		BaseFee:  big.NewInt(params.InitialBaseFee),
+		Alloc: GenesisAlloc{
+			sender: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))},
+			burner: {Balance: new(big.Int), Code: burn},
+			cleaner: {
+				Balance: new(big.Int),
+				Code:    []byte{byte(vm.PUSH1), 0, byte(vm.PUSH1), byte(vm.NUMBER), byte(vm.SSTORE), byte(vm.PUSH1), 0, byte(vm.NUMBER), byte(vm.SSTORE)},
+				Storage: map[common.Hash]common.Hash{{31: 1}: {31: 1}, {31: 2}: {31: 1}},
+			},
+		},
+	}
+	// 1000 zero and 500 non-zero bytes
+	data := append(make([]byte, 1000), bytes.Repeat([]byte{1}, 500)...)
+	const (
+		intrinsic = 21000 + 1000*4 + 500*16
+		minimum   = 21000 + (1000+500*4)*10
+	)
+	generate := func(blocks int, gas uint64) (receipts []types.Receipts, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = r.(error)
+			}
+		}()
+		var nonce uint64
+		_, bs, receipts := GenerateChainWithGenesis(gspec, engine, blocks, func(i int, b *BlockGen) {
+			gas := gas
+			if i == 0 {
+				gas = intrinsic // Enough before the fork
+			}
+			for _, tx := range []types.LegacyTx{
+				{To: &common.Address{0xaa}, Gas: gas},
+				{To: &burner, Gas: 5_000_000},
+				{To: &cleaner, Gas: 5_000_000},
+			} {
+				tx.Nonce, tx.GasPrice, tx.Data = nonce, big.NewInt(200*params.GWei), data
+				b.AddTx(types.MustSignNewTx(key, signer, &tx))
+				nonce++
+			}
+		})
+		chain, err := NewBlockChain(rawdb.NewMemoryDatabase(), nil, gspec, nil, engine, vm.Config{}, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer chain.Stop()
+		_, err = chain.InsertChain(bs)
+
+		// The sender pays exactly for the gas used
+		statedb, _ := chain.State()
+		paid := new(big.Int)
+		for _, block := range receipts {
+			for _, r := range block {
+				paid.Add(paid, new(big.Int).Mul(new(big.Int).SetUint64(r.GasUsed), big.NewInt(200*params.GWei)))
+			}
+		}
+		if have, want := statedb.GetBalance(sender), new(big.Int).Sub(gspec.Alloc[sender].Balance, paid); have.Cmp(want) != 0 {
+			t.Errorf("sender balance %v, want %v", have, want)
+		}
+		return receipts, err
+	}
+	receipts, err := generate(2, minimum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, after := receipts[0], receipts[1]
+	if have := before[0].GasUsed; have != intrinsic {
+		t.Errorf("transfer before fork: gas used %d, want %d", have, intrinsic)
+	}
+	if have := after[0].GasUsed; have != minimum {
+		t.Errorf("transfer after fork: gas used %d, want %d", have, minimum)
+	}
+	// Transactions which use more gas for execution don't pay extra
+	if have := after[1].GasUsed; have <= minimum || have >= 3_000_000 {
+		t.Errorf("burner: gas used %d", have)
+	}
+	// Refunds don't lower the price below the minimum
+	if have := before[2].GasUsed; have >= minimum {
+		t.Errorf("refund before fork: gas used %d, want less than %d", have, minimum)
+	}
+	if have := after[2].GasUsed; have != minimum {
+		t.Errorf("refund after fork: gas used %d, want %d", have, minimum)
+	}
+	// The gas limit has to cover the minimum
+	if _, err := generate(2, minimum-1); !errors.Is(err, ErrFloorDataGas) {
+		t.Errorf("have error %v, want %v", err, ErrFloorDataGas)
 	}
 }

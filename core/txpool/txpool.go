@@ -658,6 +658,16 @@ func (pool *TxPool) validateTxBasics(tx *types.Transaction, local bool) error {
 	if tx.Gas() < intrGas {
 		return core.ErrIntrinsicGas
 	}
+	// Ensure the transaction can cover the minimum price of its data.
+	if pool.hecate.Load() {
+		floorDataGas, err := core.FloorDataGas(tx.Data())
+		if err != nil {
+			return err
+		}
+		if tx.Gas() < floorDataGas {
+			return core.ErrFloorDataGas
+		}
+	}
 	return nil
 }
 
@@ -1434,7 +1444,11 @@ func (pool *TxPool) isUnmineable(tx *types.Transaction) bool {
 		return true
 	}
 	intrGas, err := core.IntrinsicGas(tx.Data(), tx.AccessList(), tx.To() == nil, true, true, true)
-	return err != nil || tx.Gas() < intrGas
+	if err != nil || tx.Gas() < intrGas {
+		return true
+	}
+	floorDataGas, err := core.FloorDataGas(tx.Data())
+	return err != nil || tx.Gas() < floorDataGas
 }
 
 // dropUnmineable removes all transactions, local ones included, which became

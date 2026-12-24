@@ -676,7 +676,7 @@ func TestBlockSizeLimit(t *testing.T) {
 		db := rawdb.NewMemoryDatabase()
 		gspec := &core.Genesis{
 			Config:   &config,
-			GasLimit: params.MinGasLimit,
+			GasLimit: 4 * params.MinGasLimit,
 			BaseFee:  big.NewInt(params.InitialBaseFee),
 			Alloc:    core.GenesisAlloc{testBankAddress: {Balance: new(big.Int).Mul(big.NewInt(1000), big.NewInt(params.Ether))}},
 		}
@@ -691,7 +691,7 @@ func TestBlockSizeLimit(t *testing.T) {
 		txs := make([]*types.Transaction, count)
 		for i := range txs {
 			txs[i] = types.MustSignNewTx(testBankKey, types.HomesteadSigner{}, &types.LegacyTx{
-				Nonce: uint64(i), To: &testUserAddress, Gas: 545_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, size),
+				Nonce: uint64(i), To: &testUserAddress, Gas: 1_330_000, GasPrice: big.NewInt(200 * params.GWei), Data: make([]byte, size),
 			})
 		}
 		for i, err := range pool.AddLocals(txs) {

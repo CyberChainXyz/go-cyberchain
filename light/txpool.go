@@ -399,6 +399,16 @@ func (pool *TxPool) validateTx(ctx context.Context, tx *types.Transaction) error
 	if tx.Gas() < gas {
 		return core.ErrIntrinsicGas
 	}
+	// Should also cover the minimum price of the data
+	if pool.hecate {
+		floorDataGas, err := core.FloorDataGas(tx.Data())
+		if err != nil {
+			return err
+		}
+		if tx.Gas() < floorDataGas {
+			return core.ErrFloorDataGas
+		}
+	}
 	return currentState.Error()
 }
 

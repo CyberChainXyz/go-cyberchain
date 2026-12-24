@@ -152,6 +152,20 @@ func Transaction(ctx *cli.Context) error {
 				continue
 			}
 		}
+		// Check the minimum price of the data
+		if chainConfig.IsHecate(new(big.Int)) {
+			floorDataGas, err := core.FloorDataGas(tx.Data())
+			if err != nil {
+				r.Error = err
+				results = append(results, r)
+				continue
+			}
+			if tx.Gas() < floorDataGas {
+				r.Error = fmt.Errorf("%w: have %d, want %d", core.ErrFloorDataGas, tx.Gas(), floorDataGas)
+				results = append(results, r)
+				continue
+			}
+		}
 		// Validate the gas limit
 		if chainConfig.IsHecate(new(big.Int)) && tx.Gas() > params.MaxTxGas {
 			r.Error = core.ErrTxGasLimitTooHigh

@@ -2763,3 +2763,47 @@ func TestHecateTxGasLimit(t *testing.T) {
 	}
 	check(3)
 }
+
+// TestHecateFloorDataGas checks that transactions which can't pay the minimum
+// price of their data (EIP-7623) are dropped when the Hecate fork activates and
+// rejected afterwards.
+func TestHecateFloorDataGas(t *testing.T) {
+	t.Parallel()
+
+	config := *eip1559Config
+	config.HecateBlock = big.NewInt(10)
+
+	pool, _ := setupPoolWithConfig(&config)
+	defer pool.Stop()
+
+	key, _ := crypto.GenerateKey()
+	testAddBalance(pool, crypto.PubkeyToAddress(key.PublicKey), big.NewInt(params.Ether))
+
+	const size, oldGas, newGas = 1000, 21000 + 1000*4, 21000 + 1000*10
+	send := func(gas uint64) error {
+		tx, _ := types.SignNewTx(key, types.HomesteadSigner{}, &types.LegacyTx{
+			To: &common.Address{}, Gas: gas, GasPrice: big.NewInt(params.HecateMinBaseFee), Data: make([]byte, size),
+		})
+		return pool.addRemoteSync(tx)
+	}
+	reset := func(number int64) {
+		<-pool.requestReset(nil, &types.Header{Number: big.NewInt(number), GasLimit: 10000000, BaseFee: big.NewInt(7)})
+	}
+	reset(8) // Next block is the last one before the fork
+	if err := send(oldGas); err != nil {
+		t.Errorf("rejected before the fork: %v", err)
+	}
+	reset(9) // Next block is the fork block
+	if pending, queued := pool.Stats(); pending != 0 || queued != 0 {
+		t.Errorf("transaction not dropped: %d pending, %d queued", pending, queued)
+	}
+	if err := send(newGas - 1); !errors.Is(err, core.ErrFloorDataGas) {
+		t.Errorf("have error %v, want %v", err, core.ErrFloorDataGas)
+	}
+	if err := send(newGas); err != nil {
+		t.Errorf("rejected after the fork: %v", err)
+	}
+	if err := validatePoolInternals(pool); err != nil {
+		t.Fatalf("pool internal state corrupted: %v", err)
+	}
+}
