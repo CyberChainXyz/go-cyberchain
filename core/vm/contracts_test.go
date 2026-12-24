@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"testing"
 	"time"
@@ -52,6 +53,7 @@ var allPrecompiles = map[common.Address]PrecompiledContract{
 	common.BytesToAddress([]byte{4}):    &dataCopy{},
 	common.BytesToAddress([]byte{5}):    &bigModExp{eip2565: false},
 	common.BytesToAddress([]byte{0xf5}): &bigModExp{eip2565: true},
+	common.BytesToAddress([]byte{0xf6}): &bigModExp{eip2565: true, eip7823: true, eip7883: true},
 	common.BytesToAddress([]byte{6}):    &bn256AddIstanbul{},
 	common.BytesToAddress([]byte{7}):    &bn256ScalarMulIstanbul{},
 	common.BytesToAddress([]byte{8}):    &bn256PairingIstanbul{},
@@ -239,6 +241,44 @@ func BenchmarkPrecompiledModExp(b *testing.B) { benchJson("modexp", "05", b) }
 
 func TestPrecompiledModExpEip2565(t *testing.T)      { testJson("modexp_eip2565", "f5", t) }
 func BenchmarkPrecompiledModExpEip2565(b *testing.B) { benchJson("modexp_eip2565", "f5", b) }
+
+func TestPrecompiledModExpEip7883(t *testing.T)      { testJson("modexp_eip7883", "f6", t) }
+func BenchmarkPrecompiledModExpEip7883(b *testing.B) { benchJson("modexp_eip7883", "f6", b) }
+
+// Tests that EIP-7823 limits each operand of modexp to 1024 bytes, with the
+// precompile set of the Hecate fork.
+func TestHecateModExpLimits(t *testing.T) {
+	p := PrecompiledContractsHecate[common.BytesToAddress([]byte{5})]
+	input := func(lens ...*big.Int) []byte {
+		var in []byte
+		for _, l := range lens {
+			in = append(in, common.LeftPadBytes(l.Bytes(), 32)...)
+		}
+		return in
+	}
+	small, max, over := big.NewInt(1), big.NewInt(1024), big.NewInt(1025)
+	huge := new(big.Int).Lsh(big.NewInt(1), 64) // the low 64 bits are zero
+	for i, tt := range []struct {
+		in []byte
+		ok bool
+	}{
+		{input(max, max, max), true},
+		{input(over, small, small), false},
+		{input(small, over, small), false},
+		{input(small, small, over), false},
+		{input(huge, small, small), false},
+		{input(small, huge, small), false},
+		{input(small, small, huge), false},
+	} {
+		if _, err := p.Run(tt.in); (err == nil) != tt.ok {
+			t.Errorf("test %d: have error %v, want success %v", i, err, tt.ok)
+		}
+	}
+	// The previous rules accept long operands
+	if _, err := PrecompiledContractsBerlin[common.BytesToAddress([]byte{5})].Run(input(small, over, small)); err != nil {
+		t.Errorf("limit applied before the fork: %v", err)
+	}
+}
 
 // Tests the sample inputs from the elliptic curve addition EIP 213.
 func TestPrecompiledBn256Add(t *testing.T)      { testJson("bn256Add", "06", t) }

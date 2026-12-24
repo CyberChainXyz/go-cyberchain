@@ -98,7 +98,7 @@ var PrecompiledContractsHecate = map[common.Address]PrecompiledContract{
 	common.BytesToAddress([]byte{2}): &sha256hash{},
 	common.BytesToAddress([]byte{3}): &ripemd160hash{},
 	common.BytesToAddress([]byte{4}): &dataCopy{},
-	common.BytesToAddress([]byte{5}): &bigModExp{eip2565: true},
+	common.BytesToAddress([]byte{5}): &bigModExp{eip2565: true, eip7823: true, eip7883: true},
 	common.BytesToAddress([]byte{6}): &bn256AddIstanbul{},
 	common.BytesToAddress([]byte{7}): &bn256ScalarMulIstanbul{},
 	common.BytesToAddress([]byte{8}): &bn256PairingIstanbul{},
@@ -264,6 +264,8 @@ func (c *dataCopy) Run(in []byte) ([]byte, error) {
 // bigModExp implements a native big integer exponential modular operation.
 type bigModExp struct {
 	eip2565 bool
+	eip7823 bool
+	eip7883 bool
 }
 
 var (
@@ -312,6 +314,9 @@ func modexpMultComplexity(x *big.Int) *big.Int {
 	return x
 }
 
+// errModExpInputTooLong is returned if an operand exceeds the limit of EIP-7823.
+var errModExpInputTooLong = errors.New("modexp base, exponent or modulus length exceeds 1024 bytes")
+
 // RequiredGas returns the gas required to execute the pre-compiled contract.
 func (c *bigModExp) RequiredGas(input []byte) uint64 {
 	var (
@@ -343,11 +348,41 @@ func (c *bigModExp) RequiredGas(input []byte) uint64 {
 	adjExpLen := new(big.Int)
 	if expLen.Cmp(big32) > 0 {
 		adjExpLen.Sub(expLen, big32)
-		adjExpLen.Mul(big8, adjExpLen)
+		if c.eip7883 {
+			adjExpLen.Mul(big16, adjExpLen)
+		} else {
+			adjExpLen.Mul(big8, adjExpLen)
+		}
 	}
 	adjExpLen.Add(adjExpLen, big.NewInt(int64(msb)))
 	// Calculate the gas cost of the operation
 	gas := new(big.Int).Set(math.BigMax(modLen, baseLen))
+	if c.eip7883 {
+		// EIP-7883 raises the prices of EIP-2565 (https://eips.ethereum.org/EIPS/eip-7883):
+		//
+		// def mult_complexity(x):
+		//    if x <= 32: return 16
+		//    else: return 2 * ceiling(x/8)^2
+		//
+		// The divisor is gone, exponents above 32 bytes count double and the
+		// minimum price is 500 gas.
+		if gas.Cmp(big32) <= 0 {
+			gas.Set(big16)
+		} else {
+			gas.Add(gas, big7)
+			gas.Div(gas, big8)
+			gas.Mul(gas, gas)
+			gas.Lsh(gas, 1)
+		}
+		gas.Mul(gas, math.BigMax(adjExpLen, big1))
+		if gas.BitLen() > 64 {
+			return math.MaxUint64
+		}
+		if gas.Uint64() < 500 {
+			return 500
+		}
+		return gas.Uint64()
+	}
 	if c.eip2565 {
 		// EIP-2565 has three changes
 		// 1. Different multComplexity (inlined here)
@@ -385,10 +420,17 @@ func (c *bigModExp) RequiredGas(input []byte) uint64 {
 
 func (c *bigModExp) Run(input []byte) ([]byte, error) {
 	var (
-		baseLen = new(big.Int).SetBytes(getData(input, 0, 32)).Uint64()
-		expLen  = new(big.Int).SetBytes(getData(input, 32, 32)).Uint64()
-		modLen  = new(big.Int).SetBytes(getData(input, 64, 32)).Uint64()
+		baseLenBig = new(big.Int).SetBytes(getData(input, 0, 32))
+		expLenBig  = new(big.Int).SetBytes(getData(input, 32, 32))
+		modLenBig  = new(big.Int).SetBytes(getData(input, 64, 32))
+		baseLen    = baseLenBig.Uint64()
+		expLen     = expLenBig.Uint64()
+		modLen     = modLenBig.Uint64()
 	)
+	// EIP-7823 limits the operands to 1024 bytes each
+	if c.eip7823 && (baseLenBig.Cmp(big1024) > 0 || expLenBig.Cmp(big1024) > 0 || modLenBig.Cmp(big1024) > 0) {
+		return nil, errModExpInputTooLong
+	}
 	if len(input) > 96 {
 		input = input[96:]
 	} else {
