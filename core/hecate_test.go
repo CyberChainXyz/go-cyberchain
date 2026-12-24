@@ -17,6 +17,9 @@
 package core
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"math/big"
 	"testing"
@@ -54,6 +57,7 @@ func TestHecateEVMActivation(t *testing.T) {
 		coinAddr   = common.HexToAddress("0xa4")
 		diffAddr   = common.HexToAddress("0xa5")
 		clzAddr    = common.HexToAddress("0xa6")
+		p256Addr   = common.HexToAddress("0xa7")
 	)
 	// ret stores the top of the stack in the slot given by the block number
 	ret := []byte{byte(vm.NUMBER), byte(vm.SSTORE), byte(vm.STOP)}
@@ -83,20 +87,28 @@ func TestHecateEVMActivation(t *testing.T) {
 			diffAddr: {Balance: new(big.Int), Code: code(byte(vm.DIFFICULTY))},
 			// CLZ(255)
 			clzAddr: {Balance: new(big.Int), Code: code(byte(vm.PUSH1), 255, 0x1e)},
+			// Calls 0x100 with the input of the transaction, and returns the size of the
+			// output plus the first word of it
+			p256Addr: {Balance: new(big.Int), Code: code(
+				byte(vm.CALLDATASIZE), byte(vm.PUSH1), 0, byte(vm.PUSH1), 0, byte(vm.CALLDATACOPY),
+				byte(vm.PUSH1), 32, byte(vm.PUSH2), 1, 0, byte(vm.CALLDATASIZE), byte(vm.PUSH1), 0,
+				byte(vm.PUSH2), 1, 0, byte(vm.GAS), byte(vm.STATICCALL), byte(vm.POP),
+				byte(vm.PUSH2), 1, 0, byte(vm.MLOAD), byte(vm.RETURNDATASIZE), byte(vm.ADD))},
 		},
 	}
 	var (
 		engine  = ethash.NewFaker()
 		signer  = types.LatestSigner(gspec.Config)
-		targets = []common.Address{push0Addr, tstoreAddr, tloadAddr, mcopyAddr, clzAddr, coinAddr, diffAddr}
+		targets = []common.Address{push0Addr, tstoreAddr, tloadAddr, mcopyAddr, clzAddr, coinAddr, diffAddr, p256Addr}
 		nonce   uint64
+		p256    = p256TestInput(t)
 	)
 	_, blocks, receipts := GenerateChainWithGenesis(gspec, engine, 4, func(i int, b *BlockGen) {
 		b.SetCoinbase(coinbase)
 		for _, to := range targets {
 			to := to
 			tx := types.MustSignNewTx(key, signer, &types.LegacyTx{
-				Nonce: nonce, To: &to, Gas: 200_000, GasPrice: big.NewInt(200 * params.GWei),
+				Nonce: nonce, To: &to, Gas: 200_000, GasPrice: big.NewInt(200 * params.GWei), Data: p256,
 			})
 			b.AddTx(tx)
 			nonce++
@@ -144,10 +156,34 @@ func TestHecateEVMActivation(t *testing.T) {
 		if have := slotOf(coinAddr); have != wantGas {
 			t.Errorf("block %d: coinbase access cost %d, want %d", number, have, wantGas)
 		}
+		wantP256 := uint64(0)
+		if active {
+			wantP256 = 32 + 1
+		}
+		if have := slotOf(p256Addr); have != wantP256 {
+			t.Errorf("block %d: P256VERIFY returned %d, want %d", number, have, wantP256)
+		}
 		if have, want := slotOf(diffAddr), block.Difficulty().Uint64(); have != want {
 			t.Errorf("block %d: DIFFICULTY returned %d, want %d", number, have, want)
 		}
 	}
+}
+
+// p256TestInput returns the input of the P256VERIFY precompile for a new signature.
+func p256TestInput(t *testing.T) []byte {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := crypto.Keccak256([]byte("hecate"))
+	r, s, err := ecdsa.Sign(rand.Reader, key, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []*big.Int{r, s, key.X, key.Y} {
+		hash = append(hash, common.BigToHash(v).Bytes()...)
+	}
+	return hash
 }
 
 // Tests that the size of blocks is limited from the Hecate block on (EIP-7934).
