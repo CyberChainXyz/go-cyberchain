@@ -229,3 +229,28 @@ func TestDeveloperMode(t *testing.T) {
 		geth.ExpectExit()
 	}
 }
+
+// A light client can't use checkpoints, and must say so instead of ignoring the settings.
+func TestLightClientCheckpoints(t *testing.T) {
+	t.Parallel()
+	signers := []string{"--checkpoints.signers", "0x0000000000000000000000000000000000000001", "--checkpoints.domains", "example.org", "--checkpoints.threshold", "1"}
+	for _, test := range []struct {
+		args []string
+		ok   bool
+	}{
+		{nil, true},
+		{[]string{"--checkpoints", "off"}, true},
+		{[]string{"--checkpoints", "enforce"}, false},
+		{signers, false},
+	} {
+		args := append(test.args, "--syncmode", "light", "--maxpeers", "0", "--port", "0", "--authrpc.port", "0", "--nodiscover",
+			"--nat", "none", "--cache", "16", "--ipcdisable", "--exec", "eth.blockNumber", "console")
+		geth := runGeth(t, args...)
+		if test.ok {
+			geth.ExpectRegexp("0")
+		} else {
+			geth.ExpectRegexp("Fatal: A light client can't use checkpoints.*")
+		}
+		geth.ExpectExit()
+	}
+}

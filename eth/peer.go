@@ -19,6 +19,7 @@ package eth
 import (
 	"sync/atomic"
 
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/eth/protocols/eth"
 	"github.com/ethereum/go-ethereum/eth/protocols/snap"
 )
@@ -34,7 +35,15 @@ type ethPeer struct {
 	*eth.Peer
 	snapExt *snapPeer // Satellite `snap` connection
 
-	checked atomic.Bool // Whether the peer has the last signed checkpoint, or has not reached it
+	checked atomic.Bool                     // Whether the peer has the last signed checkpoint, or has not reached it
+	has     atomic.Pointer[core.Checkpoint] // The last signed checkpoint that the peer has shown to have
+	tried   atomic.Pointer[core.Checkpoint] // The last one for which the peer was used to get to its chain
+}
+
+// hasCheckpoint returns whether the peer has shown to have the given block.
+func (p *ethPeer) hasCheckpoint(cp core.Checkpoint) bool {
+	has := p.has.Load()
+	return has != nil && *has == cp
 }
 
 // info gathers and returns some `eth` protocol metadata known about a peer.

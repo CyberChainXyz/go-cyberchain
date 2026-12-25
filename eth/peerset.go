@@ -230,22 +230,22 @@ func (ps *peerSet) snapLen() int {
 }
 
 // peerWithHighestTD retrieves the known peer with the currently highest total
-// difficulty, but below the given PoS switchover threshold. If onlyChecked is set,
-// peers that have not been compared with the signed checkpoint yet are left out.
-func (ps *peerSet) peerWithHighestTD(onlyChecked bool) *eth.Peer {
+// difficulty, but below the given PoS switchover threshold. If usable is set, only
+// the peers for which it returns true are considered.
+func (ps *peerSet) peerWithHighestTD(usable func(*ethPeer) bool) *ethPeer {
 	ps.lock.RLock()
 	defer ps.lock.RUnlock()
 
 	var (
-		bestPeer *eth.Peer
+		bestPeer *ethPeer
 		bestTd   *big.Int
 	)
 	for _, p := range ps.peers {
-		if onlyChecked && !p.checked.Load() {
+		if usable != nil && !usable(p) {
 			continue
 		}
 		if _, td := p.Head(); bestPeer == nil || td.Cmp(bestTd) > 0 {
-			bestPeer, bestTd = p.Peer, td
+			bestPeer, bestTd = p, td
 		}
 	}
 	return bestPeer

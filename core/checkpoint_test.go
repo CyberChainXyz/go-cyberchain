@@ -276,3 +276,103 @@ func TestFollowCheckpointWithoutState(t *testing.T) {
 	c.insert(c.honest, nil)
 	c.head(last(c.honest))
 }
+
+// A chain with more work ends just below the checkpoint, and the right chain is known already. The
+// node must not stay there.
+func TestCheckpointStuckBelow(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		c := newCheckpointTest(t, 10, 200, 189)
+		cp := c.honest[189]
+		if known {
+			c.insert(c.attack, nil)
+			c.insert(c.honest[:195], nil)
+			c.head(last(c.attack)) // it has more work, otherwise the test means nothing
+			c.add(cp, nil)
+		} else {
+			c.add(cp, nil)
+			c.insert(c.attack, nil)
+			c.head(last(c.attack))
+			if s := c.chain.CheckpointState(at(cp)); s != CheckpointAhead {
+				t.Fatal("wrong state of an unknown block", s)
+			}
+			if err := c.chain.FollowCheckpoint(1000); err != nil {
+				t.Fatal(err)
+			}
+			c.insert(c.honest[:189], nil)
+			c.head(last(c.attack)) // still nothing that shows which one is right
+			c.insert(c.honest[189:195], nil)
+			c.head(c.honest[194])
+		}
+		if known {
+			if s := c.chain.CheckpointState(at(cp)); s != CheckpointMissed {
+				t.Fatal("wrong state", s)
+			}
+			if err := c.chain.FollowCheckpoint(10); !errors.Is(err, ErrCheckpointTooDeep) {
+				t.Fatal("limit ignored", err)
+			}
+			if err := c.chain.FollowCheckpoint(1000); err != nil {
+				t.Fatal(err)
+			}
+			c.head(c.honest[194])
+		}
+		c.chain.InsertChain(c.attack)
+		c.head(c.honest[194])
+		c.insert(c.honest[195:], nil)
+		c.head(last(c.honest))
+	}
+}
+
+// The same, but more blocks would be dropped than a node may do on its own.
+func TestCheckpointStuckTooDeep(t *testing.T) {
+	c := newCheckpointTest(t, 10, MaxCheckpointDrop+20, MaxCheckpointDrop+1)
+	cp := c.honest[MaxCheckpointDrop+1]
+	c.add(cp, nil)
+	c.insert(c.attack, nil)
+	c.insert(c.honest, nil)
+	c.head(last(c.attack))
+	if err := c.chain.FollowCheckpoint(MaxCheckpointDrop); !errors.Is(err, ErrCheckpointTooDeep) {
+		t.Fatal("not reported", err)
+	}
+	c.head(last(c.attack))
+}
+
+// Restoring an old state must not mean to execute a large part of the chain.
+func TestFollowCheckpointReplayLimit(t *testing.T) {
+	defer func(old uint64) { maxCheckpointReplay = old }(maxCheckpointReplay)
+	for _, known := range []bool{false, true} {
+		c := newCheckpointTest(t, 2*TriesInMemory, 2*TriesInMemory, 2*TriesInMemory+20)
+		c.insert(c.attack, nil)
+		if known { // stored without a state, because it has less work
+			c.insert(c.honest, nil)
+			if c.chain.HasState(last(c.honest).Root()) {
+				t.Fatal("the state exists, the test means nothing")
+			}
+		}
+		c.add(last(c.common), nil)
+		c.add(c.honest[9], nil)
+		refused := func(why string) {
+			t.Helper()
+			if err := c.chain.FollowCheckpoint(1000); err == nil {
+				t.Fatal("executed the old blocks", why)
+			}
+			c.head(last(c.attack))
+		}
+		maxCheckpointReplay = TriesInMemory
+		refused("beyond the limit")
+		maxCheckpointReplay = 100 * TriesInMemory
+
+		rawdb.WriteLastPivotNumber(c.db, 2*TriesInMemory+5)
+		refused("below the pivot of the snap sync")
+		rawdb.WriteLastPivotNumber(c.db, 0)
+
+		c.chain.StopInsert()
+		refused("although the node is stopping")
+		c.chain.procInterrupt.Store(false)
+
+		if err := c.chain.FollowCheckpoint(1000); err != nil {
+			t.Fatal(err)
+		}
+		c.insert(c.honest, nil)
+		c.head(last(c.honest))
+	}
+}

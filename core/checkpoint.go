@@ -46,6 +46,13 @@ type Checkpoint = rawdb.Checkpoint
 // do as long as the signers are honest. The earlier ones protect against a wrong new one.
 const checkpointsKept = 10
 
+// MaxCheckpointDrop is the number of blocks that a node drops without asking to follow a checkpoint.
+const MaxCheckpointDrop = 1000
+
+// maxCheckpointReplay is the number of blocks that are executed again to restore an old state for a
+// checkpoint. The chain can't be extended meanwhile. It is a variable for the tests.
+var maxCheckpointReplay = uint64(100_000)
+
 // SetCheckpoints makes the fork choice use the given checkpoints, with the lowest number first.
 func (bc *BlockChain) SetCheckpoints(checkpoints []Checkpoint) {
 	list := append([]Checkpoint(nil), checkpoints...)
@@ -132,25 +139,72 @@ func (bc *BlockChain) followsCheckpoints(head *types.Header) bool {
 	return true
 }
 
+// prefersCheckpoint returns whether the chain that ends with extern has to replace the canonical one
+// although it may have less work, because only extern contains the last checkpoint. Otherwise a chain
+// with much work that ends just below the checkpoint would keep the node from ever reaching it.
+func (bc *BlockChain) prefersCheckpoint(current, extern *types.Header) bool {
+	list := bc.Checkpoints()
+	if len(list) == 0 {
+		return false
+	}
+	cp, number := list[len(list)-1], extern.Number.Uint64()
+	if number < cp.Number || bc.GetCanonicalHash(cp.Number) == cp.Hash {
+		return false
+	}
+	found, hash := false, extern.Hash()
+	for header := extern; bc.GetCanonicalHash(number) != hash; hash, number = header.Hash(), number-1 {
+		if number == cp.Number {
+			if hash != cp.Hash {
+				return false
+			}
+			found = true
+		}
+		if number+MaxCheckpointDrop <= current.Number.Uint64() {
+			return false // too deep, the operator has to decide
+		}
+		if header = bc.GetHeader(header.ParentHash, number-1); header == nil {
+			return false
+		}
+	}
+	return found
+}
+
 // CheckpointState tells how the canonical chain relates to a checkpoint.
 type CheckpointState int
 
 const (
 	CheckpointAhead   CheckpointState = iota // the chain has not reached the block yet
 	CheckpointOnChain                        // the chain contains the block
-	CheckpointMissed                         // the chain has another block at this height
+	CheckpointMissed                         // the chain has another block at this height, or parts from the known chain of the checkpoint below it
 )
 
 // CheckpointState compares the canonical header chain with a checkpoint.
 func (bc *BlockChain) CheckpointState(cp Checkpoint) CheckpointState {
+	head := bc.CurrentHeader().Number.Uint64() // first, because the chain may grow meanwhile
 	switch bc.GetCanonicalHash(cp.Number) {
 	case cp.Hash:
 		return CheckpointOnChain
 	case common.Hash{}:
+		if number, ok := bc.lastCommon(cp); ok && number < head {
+			return CheckpointMissed
+		}
 		return CheckpointAhead
 	default:
 		return CheckpointMissed
 	}
+}
+
+// lastCommon returns the number of the last canonical block on the chain of the checkpoint. It fails
+// if the block of the checkpoint is not known.
+func (bc *BlockChain) lastCommon(cp Checkpoint) (uint64, bool) {
+	header := bc.GetHeader(cp.Hash, cp.Number)
+	for header != nil && bc.GetCanonicalHash(header.Number.Uint64()) != header.Hash() {
+		header = bc.GetHeader(header.ParentHash, header.Number.Uint64()-1)
+	}
+	if header == nil {
+		return 0, false
+	}
+	return header.Number.Uint64(), true
 }
 
 // FollowCheckpoint leaves the current chain if it does not contain the last checkpoint. If the
@@ -167,19 +221,8 @@ func (bc *BlockChain) FollowCheckpoint(maxDrop uint64) error {
 	if bc.CheckpointState(cp) != CheckpointMissed {
 		return nil
 	}
-	var (
-		target uint64
-		found  bool
-		head   = bc.CurrentHeader().Number.Uint64()
-	)
-	if header := bc.GetHeader(cp.Hash, cp.Number); header != nil {
-		for header != nil && bc.GetCanonicalHash(header.Number.Uint64()) != header.Hash() {
-			header = bc.GetHeader(header.ParentHash, header.Number.Uint64()-1)
-		}
-		if header != nil {
-			target, found = header.Number.Uint64(), true
-		}
-	}
+	head := bc.CurrentHeader().Number.Uint64()
+	target, found := bc.lastCommon(cp)
 	for i := len(list) - 2; i >= 0 && !found; i-- {
 		if bc.CheckpointState(list[i]) == CheckpointOnChain {
 			target, found = list[i].Number, true
@@ -194,9 +237,15 @@ func (bc *BlockChain) FollowCheckpoint(maxDrop uint64) error {
 	log.Warn("Leaving a chain without the checkpoint", "drop", head-target, "head", head, "common", target, "checkpoint", cp.Number, "hash", cp.Hash)
 
 	if block := bc.bestKnownDescendant(cp); block != nil {
-		_, err := bc.SetCanonical(block)
+		err := bc.canReplay(block)
+		if err == nil {
+			_, err = bc.SetCanonical(block)
+		}
 		if err == nil {
 			return nil
+		}
+		if bc.insertStopped() {
+			return errInsertionInterrupted
 		}
 		log.Warn("Could not switch to the chain of the checkpoint, going back", "err", err)
 	}
@@ -222,12 +271,38 @@ func (bc *BlockChain) recoverState(number uint64) error {
 	if bc.HasState(block.Root()) {
 		return nil
 	}
+	if err := bc.canReplay(block); err != nil {
+		return err
+	}
 	log.Info("Restoring an old state, this can take some time", "number", number, "hash", block.Hash())
 	if _, err := bc.recoverAncestors(block); err != nil {
 		return err
 	}
 	// Without this, a block that is written before the chain goes back could remove the state again
 	return bc.triedb.Commit(block.Root(), false)
+}
+
+// canReplay returns an error if the state of a block is gone and too many blocks would have to be
+// executed to restore it. After a snap sync there is no state between the genesis and the pivot.
+func (bc *BlockChain) canReplay(block *types.Block) error {
+	pivot := rawdb.ReadLastPivotNumber(bc.db)
+	header := block.Header()
+	for n := uint64(0); !bc.HasState(header.Root); n++ {
+		number := header.Number.Uint64()
+		if pivot != nil && number <= *pivot {
+			return fmt.Errorf("there are no states below block %d, where the snap sync has ended", *pivot)
+		}
+		if n >= maxCheckpointReplay {
+			return fmt.Errorf("the last %d blocks before %d have no state either", n, block.NumberU64())
+		}
+		if bc.insertStopped() {
+			return errInsertionInterrupted
+		}
+		if header = bc.GetHeader(header.ParentHash, number-1); header == nil {
+			return fmt.Errorf("missing header %d", number-1)
+		}
+	}
+	return nil
 }
 
 // bestKnownDescendant returns the block with the most work on top of the checkpoint, or the

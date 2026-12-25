@@ -266,7 +266,7 @@ var (
 	}
 	CheckpointsFlag = &cli.StringFlag{
 		Name:     "checkpoints",
-		Usage:    `What to do with blocks that the checkpoint signers have signed: "enforce" (refuse chains without them), "warn" or "off"`,
+		Usage:    `What to do with blocks that the checkpoint signers have signed: "enforce" (refuse chains without them), "warn" or "off". Not for light clients`,
 		Value:    string(checkpoints.Enforce),
 		Category: flags.EthCategory,
 	}
@@ -1835,6 +1835,9 @@ func SetEthConfig(ctx *cli.Context, stack *node.Node, cfg *ethconfig.Config) {
 
 	if ctx.IsSet(SyncModeFlag.Name) {
 		cfg.SyncMode = *flags.GlobalTextMarshaler(ctx, SyncModeFlag.Name).(*downloader.SyncMode)
+	}
+	if c := cfg.Checkpoints; cfg.SyncMode == downloader.LightSync && c.Mode != checkpoints.Off && (c.Mode != "" || c.Signers != nil || len(c.Nameservers) > 0) {
+		Fatalf("A light client can't use checkpoints. Remove their settings, or use another --%s", SyncModeFlag.Name)
 	}
 	if ctx.IsSet(NetworkIdFlag.Name) {
 		cfg.NetworkId = ctx.Uint64(NetworkIdFlag.Name)

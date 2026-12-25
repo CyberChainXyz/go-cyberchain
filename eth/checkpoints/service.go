@@ -45,7 +45,6 @@ const (
 	staleAfter   = time.Hour        // warn if the chain grows, but there is no new checkpoint
 	staleBlocks  = 240              // blocks that must be missing a checkpoint for this warning
 	warnInterval = 10 * time.Minute // between equal messages
-	maxDrop      = 1000             // blocks that a node drops without asking to follow a checkpoint
 )
 
 // Config are the settings of a node.
@@ -239,7 +238,7 @@ func (s *Service) follow() {
 		if s.StopSync != nil {
 			s.StopSync()
 		}
-		if err := s.bc.FollowCheckpoint(maxDrop); err != nil {
+		if err := s.bc.FollowCheckpoint(core.MaxCheckpointDrop); err != nil {
 			problem = err.Error()
 			s.warnError("chain", "This node is on a wrong chain and needs your decision. Find the last common block and use debug.setHead, or sync again", "err", err)
 		}

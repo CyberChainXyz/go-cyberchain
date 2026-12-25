@@ -58,6 +58,10 @@ type ForkChoice struct {
 	// allowed tells whether the chain that ends with the given header contains all
 	// checkpoints. It is nil for light clients.
 	allowed func(header *types.Header) bool
+
+	// preferred tells whether extern has to be chosen even with less work, because only its
+	// chain contains the last checkpoint. It is nil for light clients.
+	preferred func(current, extern *types.Header) bool
 }
 
 func NewForkChoice(chainReader ChainReader, preserve func(header *types.Header) bool) *ForkChoice {
@@ -77,12 +81,16 @@ func NewForkChoice(chainReader ChainReader, preserve func(header *types.Header) 
 // based on the given external header and local canonical chain.
 // In the td mode, the new head is chosen if the corresponding
 // total difficulty is higher. In the extern mode, the trusted
-// header is always selected as the head.
+// header is always selected as the head. A chain with the last signed checkpoint
+// is chosen over one without it, no matter how much work they have.
 //
 // An error is returned if the external header would be chosen, but its chain does
 // not contain the checkpoints.
 func (f *ForkChoice) ReorgNeeded(current *types.Header, extern *types.Header) (bool, error) {
 	reorg, err := f.reorgNeeded(current, extern)
+	if err == nil && !reorg && f.preferred != nil {
+		reorg = f.preferred(current, extern)
+	}
 	if err == nil && reorg && f.allowed != nil && !f.allowed(extern) {
 		return false, ErrCheckpointMismatch
 	}

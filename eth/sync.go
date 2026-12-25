@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/eth/downloader"
@@ -180,14 +181,22 @@ func (cs *chainSyncer) nextSyncOp() *chainSyncOp {
 	// over the terminal total difficulty. Above that we expect the consensus
 	// clients to direct the chain head to sync to.
 	//
-	// A peer that is going to be dropped because of the signed checkpoint must not be
-	// picked, because the sync would hang until the timeout.
-	peer := cs.handler.peers.peerWithHighestTD(cs.handler.hasCheckpoint())
-	if peer == nil {
+	// If there is a signed checkpoint, not every peer can be used.
+	mode, ourTD := cs.modeAndLocalHead()
+	usable, preferred, cp := cs.checkpointFilter()
+	if preferred != nil {
+		// The total difficulty does not matter here, because the own chain may be a wrong one
+		// with more work, which ends below the checkpoint.
+		if peer := cs.handler.peers.peerWithHighestTD(preferred); peer != nil {
+			peer.tried.Store(&cp)
+			return peerToSyncOp(mode, peer.Peer)
+		}
+	}
+	best := cs.handler.peers.peerWithHighestTD(usable)
+	if best == nil {
 		return nil
 	}
-	mode, ourTD := cs.modeAndLocalHead()
-	op := peerToSyncOp(mode, peer)
+	op := peerToSyncOp(mode, best.Peer)
 	if op.td.Cmp(ourTD) <= 0 {
 		// We seem to be in sync according to the legacy rules. In the merge
 		// world, it can also mean we're stuck on the merge block, waiting for
@@ -199,6 +208,34 @@ func (cs *chainSyncer) nextSyncOp() *chainSyncOp {
 		return nil // We're in sync
 	}
 	return op
+}
+
+// checkpointFilter returns the last signed checkpoint, which peers can be used for a normal sync, and
+// which ones have to be preferred. The functions are nil if there is no restriction or preference.
+func (cs *chainSyncer) checkpointFilter() (usable, preferred func(*ethPeer) bool, cp core.Checkpoint) {
+	if cs.handler.lastCheckpoint == nil {
+		return nil, nil, cp
+	}
+	cp, ok := cs.handler.lastCheckpoint()
+	if !ok {
+		return nil, nil, cp
+	}
+	if cs.handler.chain.CheckpointState(cp) == core.CheckpointOnChain {
+		// The chain of a peer without the checkpoint would be refused, even if it has more work,
+		// and the peer dropped. But then it could never get the right chain from here.
+		return func(p *ethPeer) bool { return p.hasCheckpoint(cp) }, nil, cp
+	}
+	// A peer that is going to be dropped because of the checkpoint must not be picked, because the
+	// sync would hang until the timeout.
+	usable = func(p *ethPeer) bool { return p.checked.Load() }
+	if cs.handler.chain.GetHeader(cp.Hash, cp.Number) == nil {
+		// Every peer is tried once, so that one without the other blocks can't keep the sync busy
+		preferred = func(p *ethPeer) bool {
+			tried := p.tried.Load()
+			return p.hasCheckpoint(cp) && (tried == nil || *tried != cp)
+		}
+	}
+	return usable, preferred, cp
 }
 
 func peerToSyncOp(mode downloader.SyncMode, p *eth.Peer) *chainSyncOp {

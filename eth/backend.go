@@ -539,6 +539,7 @@ func (s *Ethereum) Stop() error {
 	s.ethDialCandidates.Close()
 	s.snapDialCandidates.Close()
 	if s.checkpoints != nil {
+		s.blockchain.StopInsert() // it may be executing old blocks, and would finish them first
 		s.checkpoints.Stop()
 	}
 	s.handler.Stop()

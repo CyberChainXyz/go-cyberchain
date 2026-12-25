@@ -276,6 +276,7 @@ func NewBlockChain(db ethdb.Database, cacheConfig *CacheConfig, genesis *Genesis
 	bc.flushInterval.Store(int64(cacheConfig.TrieTimeLimit))
 	bc.forker = NewForkChoice(bc, shouldPreserve)
 	bc.forker.allowed = bc.followsCheckpoints
+	bc.forker.preferred = bc.prefersCheckpoint
 	bc.stateCache = state.NewDatabaseWithNodeDB(bc.db, bc.triedb)
 	bc.validator = NewBlockValidator(chainConfig, bc, engine)
 	bc.prefetcher = newStatePrefetcher(chainConfig, bc, engine)
@@ -2048,6 +2049,10 @@ func (bc *BlockChain) recoverAncestors(block *types.Block) (common.Hash, error) 
 		if _, err := bc.insertChain(types.Blocks{b}, false, false); err != nil {
 			return b.ParentHash(), err
 		}
+	}
+	// insertChain does nothing and returns no error if the chain is terminating
+	if !bc.HasState(block.Root()) {
+		return common.Hash{}, errInsertionInterrupted
 	}
 	return block.Hash(), nil
 }

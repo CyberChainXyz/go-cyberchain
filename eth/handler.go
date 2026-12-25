@@ -498,15 +498,6 @@ func (h *handler) checkPeers() {
 	}
 }
 
-// hasCheckpoint returns whether peers are compared with a signed checkpoint.
-func (h *handler) hasCheckpoint() bool {
-	if h.lastCheckpoint == nil {
-		return false
-	}
-	_, ok := h.lastCheckpoint()
-	return ok
-}
-
 // checkPeer asks a peer for the block of the last signed checkpoint and drops the peer if it has
 // another block at this height. Peers that have not reached this height are fine.
 func (h *handler) checkPeer(peer *eth.Peer) {
@@ -548,7 +539,12 @@ func (h *handler) checkPeer(peer *eth.Peer) {
 				return
 			}
 			res.Done <- nil
-			if !registered.checked.Swap(true) {
+			news := !registered.checked.Swap(true)
+			if len(headers) == 1 {
+				registered.has.Store(&cp)
+				news = true
+			}
+			if news {
 				h.chainSync.handlePeerEvent(peer)
 			}
 		case <-timeout.C:

@@ -290,6 +290,32 @@ func TestNetworkRecovery(t *testing.T) {
 	}
 }
 
+// The attacker has more work than the honest chain, but ends just below the checkpoint. So nothing
+// shows that the chain is wrong, and the honest one has to be chosen with less work.
+func TestNetworkStuckBelow(t *testing.T) {
+	for _, mode := range []downloader.SyncMode{downloader.FullSync, downloader.SnapSync} {
+		n := newNetwork(t, 100, 200, 189)
+		n.sign(n.honest[189])
+		a := n.start(checkpoints.Enforce, downloader.FullSync, false, n.common, n.honest[:195])
+		evil := n.start(checkpoints.Off, downloader.FullSync, false, n.common, n.attack)
+		td := func(x *testNode) *big.Int {
+			head := x.BlockChain().CurrentBlock()
+			return x.BlockChain().GetTd(head.Hash(), head.Number.Uint64())
+		}
+		if td(evil).Cmp(td(a)) <= 0 {
+			t.Fatal("the attacker has not enough work, the test means nothing")
+		}
+		x := n.start(checkpoints.Enforce, mode, false)
+		n.wait("checkpoint", func() bool { s, _ := eth.NewAdminAPI(x.Ethereum).Checkpoints(); return s.Number > 0 })
+		x.connect(evil)
+		n.wait("the attack", x.at(end(n.attack)))
+		x.connect(a)
+		n.wait("the honest chain with "+mode.String(), x.at(n.honest[194]))
+		n.wait("finalized", x.final(n.honest[189]))
+		x.stays()
+	}
+}
+
 // With "warn" nothing changes for the chain.
 func TestNetworkWarn(t *testing.T) {
 	n := newNetwork(t, 100, 200, 260)
