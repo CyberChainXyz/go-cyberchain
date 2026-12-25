@@ -6,15 +6,15 @@ on:
       - "v*.*.*"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   MACOSX_DEPLOYMENT_TARGET: '12.0' # the oldest macOS for Go 1.26. The default is the one of the build system
 
 jobs:
-  build_release:
+  build:
     strategy:
-      fail-fast: false # a missing runner must not stop the other packages
+      fail-fast: false # if a runner is missing, only its job has to run again
       matrix:
         os: [ubuntu-24.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
@@ -37,10 +37,46 @@ jobs:
       # Fails if the packed program does not start, so that nothing broken is released
       - name: Pack
         shell: bash
-        run: build/pack.sh "ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}" "${{ github.ref_name }}"
+        run: build/pack.sh "ccx-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_REF_NAME" "$GITHUB_REF_NAME"
 
-      - name: Release
-        uses: softprops/action-gh-release@v2
+      - name: Keep the package for the release
+        uses: actions/upload-artifact@v4
         with:
-          files: build/bin/ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.*
-          fail_on_unmatched_files: true
+          name: ccx-${{ runner.os }}-${{ runner.arch }}
+          path: build/bin/ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.*
+          if-no-files-found: error
+          overwrite: true # if the job runs again
+
+  # Runs only if all packages are good, so that a release is never incomplete. If a build has failed
+  # or was cancelled, "Re-run failed jobs" on the page of the run builds it again and then releases.
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Get the packages
+        uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      # gh publishes the release after everything is uploaded
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd packages
+          ls -l
+          files=(
+            "ccx-Linux-X64-$GITHUB_REF_NAME.tar.gz"
+            "ccx-Windows-X64-$GITHUB_REF_NAME.zip"
+            "ccx-macOS-X64-$GITHUB_REF_NAME.tar.gz"
+            "ccx-macOS-ARM64-$GITHUB_REF_NAME.tar.gz"
+          )
+          for file in "${files[@]}"; do
+            [ -s "$file" ] || { echo "::error title=Release::$file is missing"; exit 1; }
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
