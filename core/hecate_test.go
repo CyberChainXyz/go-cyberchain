@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/ethereum/go-ethereum/trie"
 )
 
 func hecateTestConfig(fork int64) *params.ChainConfig {
@@ -659,5 +660,106 @@ func TestHecateBlockHashHistory(t *testing.T) {
 	}
 	if _, err := get(direct, last, word(oldest-1)); !errors.Is(err, vm.ErrExecutionReverted) {
 		t.Errorf("hash outside of the window: error %v", err)
+	}
+}
+
+// Tests the balances of the miners and of the uncle miners across the Rise and Hecate forks and the
+// halvings. The amounts are written out, so that this does not repeat the calculation of the engine.
+func TestHecateRewardBalances(t *testing.T) {
+	const (
+		rise   = 3
+		hecate = 8
+	)
+	// The real interval of 12,614,400 blocks is too long to generate, see TestBlockReward for it
+	defer func(old *big.Int) { ethash.HecateBlockRewardHalvedBlocks = old }(ethash.HecateBlockRewardHalvedBlocks)
+	ethash.HecateBlockRewardHalvedBlocks = big.NewInt(5)
+
+	type uncle struct {
+		number int64
+		reward int64 // in 1/1000 of a coin
+	}
+	blocks := []struct {
+		reward int64 // of the miner of the block, in 1/1000 of a coin
+		uncles []uncle
+	}{
+		1:  {reward: 832_000},
+		2:  {reward: 832_000},
+		3:  {reward: 40_000 + 1_250, uncles: []uncle{{2, 35_000}}}, // Rise, with an uncle from before
+		4:  {reward: 40_000},
+		5:  {reward: 40_000},
+		6:  {reward: 40_000},
+		7:  {reward: 40_000 + 1_250, uncles: []uncle{{6, 35_000}}}, // the last one before Hecate
+		8:  {reward: 80_000 + 2_500, uncles: []uncle{{7, 70_000}}}, // Hecate, with an uncle from before
+		9:  {reward: 80_000},
+		10: {reward: 80_000 + 5_000, uncles: []uncle{{9, 70_000}, {8, 60_000}}},
+		11: {reward: 80_000},
+		12: {reward: 80_000 + 2_500, uncles: []uncle{{11, 70_000}}},
+		13: {reward: 40_000 + 1_250, uncles: []uncle{{12, 35_000}}}, // first halving, with an uncle from before
+		14: {reward: 40_000},
+		15: {reward: 40_000},
+		16: {reward: 40_000},
+		17: {reward: 40_000},
+		18: {reward: 20_000 + 625, uncles: []uncle{{12, 5_000}}}, // second halving, with the oldest possible uncle
+	}
+	config := hecateTestConfig(hecate)
+	config.RiseBlock = big.NewInt(rise)
+	var (
+		engine = ethash.NewFaker()
+		gspec  = &Genesis{Config: config, BaseFee: big.NewInt(params.InitialBaseFee)}
+		want   = make(map[common.Address]*big.Int)
+		coins  = func(milli int64) *big.Int { return new(big.Int).Mul(big.NewInt(milli), big.NewInt(1e15)) }
+	)
+	_, chain, _ := GenerateChainWithGenesis(gspec, engine, len(blocks)-1, func(i int, b *BlockGen) {
+		// Everybody has an own address
+		number := b.Number().Int64()
+		miner := common.BigToAddress(big.NewInt(0x10000 + number))
+		b.SetCoinbase(miner)
+		want[miner] = coins(blocks[number].reward)
+
+		for j, u := range blocks[number].uncles {
+			addr := common.BigToAddress(big.NewInt(0x20000 + number*0x10 + int64(j)))
+			want[addr] = coins(u.reward)
+			b.AddUncle(&types.Header{
+				ParentHash: b.PrevBlock(int(u.number) - 2).Hash(), // index 0 is block 1
+				Number:     big.NewInt(u.number),
+				Coinbase:   addr,
+			})
+		}
+	})
+	bc, err := NewBlockChain(rawdb.NewMemoryDatabase(), nil, gspec, nil, engine, vm.Config{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bc.Stop()
+	if n, err := bc.InsertChain(chain); err != nil {
+		t.Fatalf("block %d: %v", chain[n].NumberU64(), err)
+	}
+	state, err := bc.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for addr, balance := range want {
+		if have := state.GetBalance(addr); have.Cmp(balance) != 0 {
+			t.Errorf("balance of %v is %v, want %v", addr, have, balance)
+		}
+	}
+	if len(want) != 18+8 {
+		t.Errorf("%d accounts were checked, want 26", len(want))
+	}
+	// Nobody else got anything. The only other account is the contract with the block hashes.
+	want[params.HistoryStorageAddress] = new(big.Int)
+	if have := state.GetBalance(params.HistoryStorageAddress); have.Sign() != 0 {
+		t.Errorf("the contract with the block hashes has got %v", have)
+	}
+	accounts, err := bc.StateCache().OpenTrie(bc.CurrentBlock().Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, it := 0, trie.NewIterator(accounts.NodeIterator(nil))
+	for it.Next() {
+		count++
+	}
+	if it.Err != nil || count != len(want) {
+		t.Errorf("the state has %d accounts, want %d (%v)", count, len(want), it.Err)
 	}
 }
