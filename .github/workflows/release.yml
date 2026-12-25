@@ -8,12 +8,15 @@ on:
 permissions:
   contents: write
 
+env:
+  MACOSX_DEPLOYMENT_TARGET: '12.0' # the oldest macOS for Go 1.26. The default is the one of the build system
+
 jobs:
   build_release:
     strategy:
       fail-fast: false # a missing runner must not stop the other packages
       matrix:
-        os: [ubuntu-22.04, windows-2022, macos-15-intel, macos-15]
+        os: [ubuntu-24.04, windows-2022, macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -31,48 +34,13 @@ jobs:
       - name: Build
         run: make ccx
 
-      - name: Prepare files (Linux/Macos)
-        if: runner.os != 'Windows'
-        run: |
-          mkdir "ccx-${{ github.ref_name}}" && cd "ccx-${{ github.ref_name }}"
-          mv ../build/bin/ccx ./
-          echo -e '#!/bin/sh\n./ccx -ws -mine -miner.etherbase=0x123...fff' > run_for_mining.sh
-          chmod +x run_for_mining.sh
+      # Fails if the packed program does not start, so that nothing broken is released
+      - name: Pack
+        shell: bash
+        run: build/pack.sh "ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}" "${{ github.ref_name }}"
 
-      - name: Prepare files (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          mkdir ccx-${{ github.ref_name}} && cd ccx-${{ github.ref_name}}
-          mv ../build/bin/ccx.exe ./
-          echo 'ccx.exe -ws -mine -miner.etherbase=0x123...fff' > run_for_mining.bat
-          echo 'pause' >> run_for_mining.bat
-          chmod +x run_for_mining.bat
-
-      - name: Archive Release (Windows)
-        if: runner.os == 'Windows'
-        uses: thedoctor0/zip-release@0.7.6
-        with:
-          type: zip
-          filename: ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.zip
-          path: 'ccx-${{ github.ref_name}}'
-
-      - name: Archive Release (Linux/Macos)
-        if: runner.os != 'Windows'
-        uses: thedoctor0/zip-release@0.7.6
-        with:
-          type: tar
-          filename: ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.tar.gz
-          path: 'ccx-${{ github.ref_name}}'
-
-      - name: Release (Windows)
-        if: runner.os == 'Windows'
+      - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.zip
-
-      - name: Release (Linux/Macos)
-        if: runner.os != 'Windows'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.tar.gz
-
+          files: build/bin/ccx-${{ runner.os }}-${{ runner.arch }}-${{ github.ref_name }}.*
+          fail_on_unmatched_files: true
