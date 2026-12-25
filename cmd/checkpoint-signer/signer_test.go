@@ -363,6 +363,117 @@ func TestChangeRefused(t *testing.T) {
 	refused(tm, 0, block(b, 30), "needed")
 }
 
+// A signature that could not be published is published later, even if the node is on another chain.
+func TestPublishLater(t *testing.T) {
+	tm := newTeam(t, 4, 3)
+	base := chain(nil).grow(15, 0)
+	s, pub := tm.signers[0], tm.signers[0].publisher.(*fakePublisher)
+	pub.err = errors.New("no network")
+	tm.nodes[0].chain = base.grow(16, 1)
+	if s.step(ctx) == nil {
+		t.Fatal("no error")
+	}
+	tm.nodes[0].chain = base.grow(40, 2)
+	if err := s.step(ctx); err == nil || !strings.Contains(err.Error(), "not on the chain") || !strings.Contains(err.Error(), "no network") {
+		t.Fatal("wrong error", err)
+	}
+	pub.err = nil
+	if err := s.step(ctx); err == nil || !strings.Contains(err.Error(), "not on the chain") {
+		t.Fatal("wrong error", err)
+	}
+	if len(s.state.Signed) != 1 || len(tm.dns[pub.domain]) != 1 {
+		t.Fatal("not published", s.state.Signed, tm.dns[pub.domain])
+	}
+}
+
+// An own signature from before the last change says nothing about where the others are.
+func TestChangeTwice(t *testing.T) {
+	tm := newTeam(t, 7, 5)
+	base := chain(nil).grow(15, 0)
+	a, b, c := base.grow(16, 1), base.grow(16, 2), base.grow(60, 3)
+	step := func(i int, on chain) {
+		t.Helper()
+		tm.nodes[i].chain = on
+		if err := tm.signers[i].step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step(0, a)
+	for i := 1; i <= 3; i++ {
+		step(i, b)
+	}
+	b = b.grow(20, 2)
+	tm.nodes[0].chain = b
+	if err := tm.signers[0].change(ctx, block(b, 30)); err != nil {
+		t.Fatal(err)
+	}
+	step(0, b)
+	tm.nodes[0].chain = c
+	refused := func(why string) {
+		t.Helper()
+		if err := tm.signers[0].change(ctx, block(c, 50)); err == nil || !strings.Contains(err.Error(), "only 0 other signers") {
+			t.Fatal(why, err)
+		}
+	}
+	refused("the others are still on the chain that would be left")
+
+	// They go on there, which the node on the new chain can't see
+	for i := 1; i <= 3; i++ {
+		step(i, b.grow(10, 2))
+	}
+	refused("the others may be on the chain that would be left")
+
+	// After they have signed the new chain it is possible
+	for i := 4; i <= 6; i++ {
+		step(i, c)
+	}
+	if err := tm.signers[0].change(ctx, block(c, 50)); err != nil {
+		t.Fatal(err)
+	}
+	step(0, c)
+}
+
+// The operator has chosen a chain, but then the others agree on another one.
+func TestChangeOvertaken(t *testing.T) {
+	for _, agreed := range []bool{true, false} {
+		tm, chains := split(t, 3, 2, 2)
+		b, c := chains[1].grow(20, 2), chains[2].grow(20, 3)
+		s := tm.signers[0]
+		tm.nodes[0].chain = b
+		if err := s.change(ctx, block(b, 40)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.change(ctx, block(b, 30)); err == nil || !strings.Contains(err.Error(), "already chosen") {
+			t.Fatal("changed the decision", err)
+		}
+		tm.nodes[0].chain = c
+		if s.step(ctx) == nil {
+			t.Fatal("signed a chain without a decision or a checkpoint")
+		}
+		if agreed {
+			for i := 1; i < 7; i++ {
+				tm.nodes[i].chain = c
+				if i < 5 {
+					if err := tm.signers[i].change(ctx, block(c, 40)); err != nil {
+						t.Fatal(i, err)
+					}
+				}
+				if err := tm.signers[i].step(ctx); err != nil {
+					t.Fatal(i, err)
+				}
+			}
+		} else if err := s.change(ctx, block(c, 40)); err != nil {
+			t.Fatal("no other choice possible", err)
+		}
+		if err := s.step(ctx); err != nil {
+			t.Fatal("locked out", err)
+		}
+		if n := len(s.state.Signed); n != 2 || s.state.Signed[1] != block(c, 40) || s.state.Start != 40 {
+			t.Fatal("wrong state", s.state)
+		}
+	}
+}
+
 func TestParseBlock(t *testing.T) {
 	want := core.Checkpoint{Number: 120, Hash: common.Hash{1, 31: 2}}
 	if got, err := parseBlock(fmt.Sprintf("%d:%v", want.Number, want.Hash.Hex())); err != nil || got != want {

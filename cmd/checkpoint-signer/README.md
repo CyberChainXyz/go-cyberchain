@@ -54,6 +54,9 @@ If the signers have signed different blocks, for example 4 against 3, no block g
    It shows where the other signers are, checks the block, and exits.
 4. Start it again without `--change-to`.
 
+If you have chosen a chain, but the others agree on another one before you have signed again, nothing needs to be done: the program
+goes on as soon as this chain has a checkpoint. You can also repeat step 3 with the other chain.
+
 The change is refused if the old chain could still get a checkpoint, for example because some signers are offline. Wait for them
 then. The check believes what the other signers have published. **If one of them may be cheating, do not change:** in the worst
 case both chains get a checkpoint. The decision is recorded in the state file.
@@ -71,4 +74,7 @@ case both chains get a checkpoint. The decision is recorded in the state file.
 `admin.checkpoints` in the console shows the last checkpoint and when each signer was last seen.
 
 If a node finds itself on a wrong chain, it goes back on its own, but never by more than 1000 blocks. Beyond that it stops there
-and asks for a decision in the log.
+and asks for a decision in the log. It does the same if it would have to execute more than 100000 old blocks again, or blocks from
+before its snap sync.
+
+Light clients can't use checkpoints. They refuse to start with these settings.

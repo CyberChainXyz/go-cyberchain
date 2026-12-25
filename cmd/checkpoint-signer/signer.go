@@ -64,6 +64,7 @@ type state struct {
 	Genesis common.Hash
 	Signer  common.Address
 	Signed  []core.Checkpoint // the last ones, with the lowest number first
+	Start   uint64            // the first one on the chain of the last one, all from there on are on the same chain
 	Changes []change          `json:",omitempty"` // to other chains, by hand
 }
 
@@ -146,26 +147,44 @@ func (s *signer) save() error {
 	return nil
 }
 
-// step signs the next checkpoint if there is one, and publishes the records if needed.
+// step signs the next checkpoint if there is one, and publishes the records if needed. They are also
+// published if nothing can be signed, because the others need to know what was signed before.
 func (s *signer) step(ctx context.Context) error {
-	cp, err := s.next(ctx)
+	err := s.sign(ctx)
+	if e := s.publish(ctx); err == nil {
+		err = e
+	} else if e != nil {
+		err = fmt.Errorf("%w; %v", err, e)
+	}
+	return err
+}
+
+func (s *signer) sign(ctx context.Context) error {
+	cp, changed, err := s.next(ctx)
 	if err != nil {
 		return err
 	}
 	if cp != nil {
 		// First the state, then the signature. After a crash in between, the same block is signed.
-		old := s.state.Signed
+		old, oldStart := s.state.Signed, s.state.Start
 		s.state.Signed = append(append([]core.Checkpoint(nil), old...), *cp)
 		if n := len(s.state.Signed); n > recordsKept {
 			s.state.Signed = s.state.Signed[n-recordsKept:]
 		}
+		if changed || len(old) == 0 {
+			s.state.Start = cp.Number
+		}
 		if err := s.save(); err != nil {
-			s.state.Signed = old
+			s.state.Signed, s.state.Start = old, oldStart
 			return err
 		}
 		s.published = false
 		log.Info("Signed checkpoint", "number", cp.Number, "hash", cp.Hash)
 	}
+	return nil
+}
+
+func (s *signer) publish(ctx context.Context) error {
 	if s.published || len(s.state.Signed) == 0 {
 		return nil
 	}
@@ -198,14 +217,15 @@ func (s *signer) foreign(record string) bool {
 	return false // for example an own key that was replaced
 }
 
-// next returns the block to sign, or nil if it is too early.
-func (s *signer) next(ctx context.Context) (*core.Checkpoint, error) {
+// next returns the block to sign, or nil if it is too early, and whether this block is on another chain
+// than the last one that was signed.
+func (s *signer) next(ctx context.Context) (cp *core.Checkpoint, changed bool, err error) {
 	head, err := s.node.Head(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if head < s.depth {
-		return nil, nil
+		return nil, false, nil
 	}
 	number := (head - s.depth) / s.interval * s.interval
 	var last core.Checkpoint
@@ -213,37 +233,41 @@ func (s *signer) next(ctx context.Context) (*core.Checkpoint, error) {
 		last = s.state.Signed[n-1]
 	}
 	if number <= last.Number { // also if number is 0
-		return nil, nil
+		return nil, false, nil
 	}
 	hash, err := s.node.Hash(ctx, number)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if hash == (common.Hash{}) {
-		return nil, fmt.Errorf("the node has no block %d", number)
+		return nil, false, fmt.Errorf("the node has no block %d", number)
 	}
 	if last.Number > 0 {
 		have, err := s.node.Hash(ctx, last.Number)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		changed = have != last.Hash
 		if to := s.changedTo(last); to != nil {
 			if have, err := s.node.Hash(ctx, to.Number); err != nil {
-				return nil, err
+				return nil, false, err
 			} else if have != to.Hash {
-				return nil, fmt.Errorf("the node is not on the chain that was chosen by hand (block %d %v)", to.Number, to.Hash)
+				// The others may have agreed on a third chain meanwhile
+				if err := s.maySwitch(ctx, last); err != nil {
+					return nil, false, fmt.Errorf("the node is not on the chain that was chosen by hand (block %d %v): %w", to.Number, to.Hash, err)
+				}
 			}
-		} else if have != last.Hash {
+		} else if changed {
 			if err := s.maySwitch(ctx, last); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		}
 	}
 	// The chain may have changed between the questions
 	if again, err := s.node.Hash(ctx, number); err != nil || again != hash {
-		return nil, fmt.Errorf("block %d has just changed (%v)", number, err)
+		return nil, false, fmt.Errorf("block %d has just changed (%v)", number, err)
 	}
-	return &core.Checkpoint{Number: number, Hash: hash}, nil
+	return &core.Checkpoint{Number: number, Hash: hash}, changed, nil
 }
 
 // maySwitch is called if the chain of the node does not contain the last block that was signed.
@@ -289,7 +313,13 @@ func (s *signer) change(ctx context.Context, to core.Checkpoint) error {
 		if *old == to {
 			return nil
 		}
-		return fmt.Errorf("block %d %v was already chosen, and nothing was signed since then", old.Number, old.Hash)
+		// Nothing was signed on the chosen chain, so another choice needs the same checks as the
+		// first one. It makes no sense while the node is on the chosen chain.
+		if have, err := s.node.Hash(ctx, old.Number); err != nil {
+			return err
+		} else if have == old.Hash {
+			return fmt.Errorf("block %d %v was already chosen, and the node is on its chain", old.Number, old.Hash)
+		}
 	}
 	head, err := s.node.Head(ctx)
 	if err != nil {
@@ -366,7 +396,9 @@ func (s *signer) position(ctx context.Context, a common.Address, last core.Check
 	votes, where, best := s.others.Votes(a), unknown, uint64(0)
 	own := make(map[uint64]common.Hash)
 	for _, cp := range s.state.Signed {
-		own[cp.Number] = cp.Hash
+		if cp.Number >= s.state.Start { // earlier ones say nothing about the chain of the last one
+			own[cp.Number] = cp.Hash
+		}
 	}
 	for number, hash := range votes {
 		if number < best {
@@ -380,6 +412,8 @@ func (s *signer) position(ctx context.Context, a common.Address, last core.Check
 		switch {
 		case number >= last.Number && have == hash:
 			where, best = onNewChain, number
+		case number > last.Number:
+			where, best = unknown, number // it may have changed to the old chain
 		case signed && mine != hash:
 			where, best = onOtherChain, number
 		case signed && have != hash:
