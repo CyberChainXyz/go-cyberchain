@@ -232,6 +232,37 @@ func WriteFinalizedBlockHash(db ethdb.KeyValueWriter, hash common.Hash) {
 	}
 }
 
+// Checkpoint is a block that has to be part of the canonical chain.
+type Checkpoint struct {
+	Number uint64
+	Hash   common.Hash
+}
+
+// ReadCheckpoints retrieves the signed checkpoints, with the lowest number first.
+func ReadCheckpoints(db ethdb.KeyValueReader) []Checkpoint {
+	data, _ := db.Get(checkpointsKey)
+	if len(data) == 0 {
+		return nil
+	}
+	var list []Checkpoint
+	if err := rlp.DecodeBytes(data, &list); err != nil {
+		log.Error("Invalid checkpoints in the database", "err", err)
+		return nil
+	}
+	return list
+}
+
+// WriteCheckpoints stores the signed checkpoints.
+func WriteCheckpoints(db ethdb.KeyValueWriter, list []Checkpoint) {
+	data, err := rlp.EncodeToBytes(list)
+	if err != nil {
+		log.Crit("Failed to encode checkpoints", "err", err)
+	}
+	if err := db.Put(checkpointsKey, data); err != nil {
+		log.Crit("Failed to store checkpoints", "err", err)
+	}
+}
+
 // ReadLastPivotNumber retrieves the number of the last pivot block. If the node
 // full synced, the last pivot will always be nil.
 func ReadLastPivotNumber(db ethdb.KeyValueReader) *uint64 {

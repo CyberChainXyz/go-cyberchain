@@ -34,6 +34,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/rawdb"
 	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/eth/checkpoints"
 	"github.com/ethereum/go-ethereum/internal/ethapi"
 	"github.com/ethereum/go-ethereum/log"
 	"github.com/ethereum/go-ethereum/rlp"
@@ -143,6 +144,11 @@ type AdminAPI struct {
 // NewAdminAPI creates a new instance of AdminAPI.
 func NewAdminAPI(eth *Ethereum) *AdminAPI {
 	return &AdminAPI{eth: eth}
+}
+
+// Checkpoints returns the last signed checkpoint and what is known about the signers.
+func (api *AdminAPI) Checkpoints() (*checkpoints.Status, error) {
+	return api.eth.checkpoints.Status()
 }
 
 // ExportChain exports the current blockchain into a local file,

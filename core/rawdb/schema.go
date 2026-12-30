@@ -42,6 +42,9 @@ var (
 	// headFinalizedBlockKey tracks the latest known finalized block hash.
 	headFinalizedBlockKey = []byte("LastFinalized")
 
+	// checkpointsKey tracks the blocks that were signed as checkpoints.
+	checkpointsKey = []byte("SignedCheckpoints")
+
 	// lastPivotKey tracks the last pivot block used by fast sync (to reenable on sethead).
 	lastPivotKey = []byte("LastPivot")
 
