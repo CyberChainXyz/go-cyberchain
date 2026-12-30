@@ -672,7 +672,7 @@ func TestHecateRewardBalances(t *testing.T) {
 	)
 	// The real interval of 12,614,400 blocks is too long to generate, see TestBlockReward for it
 	defer func(old *big.Int) { ethash.HecateBlockRewardHalvedBlocks = old }(ethash.HecateBlockRewardHalvedBlocks)
-	ethash.HecateBlockRewardHalvedBlocks = big.NewInt(5)
+	ethash.HecateBlockRewardHalvedBlocks = big.NewInt(5) // the 5 blocks of Rise count as 2 of them
 
 	type uncle struct {
 		number int64
@@ -692,14 +692,14 @@ func TestHecateRewardBalances(t *testing.T) {
 		8:  {reward: 80_000 + 2_500, uncles: []uncle{{7, 70_000}}}, // Hecate, with an uncle from before
 		9:  {reward: 80_000},
 		10: {reward: 80_000 + 5_000, uncles: []uncle{{9, 70_000}, {8, 60_000}}},
-		11: {reward: 80_000},
-		12: {reward: 80_000 + 2_500, uncles: []uncle{{11, 70_000}}},
-		13: {reward: 40_000 + 1_250, uncles: []uncle{{12, 35_000}}}, // first halving, with an uncle from before
+		11: {reward: 40_000 + 1_250, uncles: []uncle{{10, 35_000}}}, // first halving, with an uncle from before
+		12: {reward: 40_000 + 1_250, uncles: []uncle{{11, 35_000}}},
+		13: {reward: 40_000},
 		14: {reward: 40_000},
 		15: {reward: 40_000},
-		16: {reward: 40_000},
-		17: {reward: 40_000},
-		18: {reward: 20_000 + 625, uncles: []uncle{{12, 5_000}}}, // second halving, with the oldest possible uncle
+		16: {reward: 20_000 + 625, uncles: []uncle{{10, 5_000}}}, // second halving, with the oldest possible uncle
+		17: {reward: 20_000},
+		18: {reward: 20_000},
 	}
 	config := hecateTestConfig(hecate)
 	config.RiseBlock = big.NewInt(rise)

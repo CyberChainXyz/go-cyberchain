@@ -1,6 +1,6 @@
 # checkpoint-signer
 
-Signs a block of the chain every 60 blocks. That is about every 13 minutes after the Hecate fork, with a block every 13 seconds. Nodes that see enough signatures for a block do not accept a chain without
+Signs a block of the chain every 60 blocks. That is about every 10 minutes after the Hecate fork, with a block every 10 seconds. Nodes that see enough signatures for a block do not accept a chain without
 this block any more, even if it has more work. This protects against somebody who mines a longer chain in secret.
 
 What a signer needs:

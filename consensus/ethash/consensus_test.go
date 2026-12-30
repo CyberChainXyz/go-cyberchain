@@ -24,6 +24,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sort"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -191,6 +192,8 @@ func TestBlockReward(t *testing.T) {
 	config := params.CyberChainConfig
 	var riseBlock int64 = config.RiseBlock.Int64()
 	var hecateBlock int64 = config.HecateBlock.Int64()
+	// The Hecate halving goes on from the progress under the Rise rules
+	var hecateStart int64 = hecateBlock - (hecateBlock-riseBlock)/2
 	tests := []struct {
 		number *big.Int
 		reward *big.Int
@@ -210,29 +213,29 @@ func TestBlockReward(t *testing.T) {
 		// Hecate fork
 		{big.NewInt(hecateBlock), HecateBlockReward},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10 - 1), HecateBlockReward},
-		{big.NewInt(hecateBlock + 86400*365*4/10), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
+		{big.NewInt(hecateStart + 86400*365*4/10 - 1), HecateBlockReward},
+		{big.NewInt(hecateStart + 86400*365*4/10), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*2 - 1), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
-		{big.NewInt(hecateBlock + 86400*365*4/10*2), new(big.Int).Div(HecateBlockReward, big.NewInt(4))},
+		{big.NewInt(hecateStart + 86400*365*4/10*2 - 1), new(big.Int).Div(HecateBlockReward, big.NewInt(2))},
+		{big.NewInt(hecateStart + 86400*365*4/10*2), new(big.Int).Div(HecateBlockReward, big.NewInt(4))},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*20 - 1), big.NewInt(152587890625000)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*20), big.NewInt(76293945312500)},
+		{big.NewInt(hecateStart + 86400*365*4/10*20 - 1), big.NewInt(152587890625000)},
+		{big.NewInt(hecateStart + 86400*365*4/10*20), big.NewInt(76293945312500)},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*40 - 1), big.NewInt(145519152)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*40), big.NewInt(72759576)},
+		{big.NewInt(hecateStart + 86400*365*4/10*40 - 1), big.NewInt(145519152)},
+		{big.NewInt(hecateStart + 86400*365*4/10*40), big.NewInt(72759576)},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*60 - 1), big.NewInt(138)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*60), big.NewInt(69)},
+		{big.NewInt(hecateStart + 86400*365*4/10*60 - 1), big.NewInt(138)},
+		{big.NewInt(hecateStart + 86400*365*4/10*60), big.NewInt(69)},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*65 - 1), big.NewInt(4)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*65), big.NewInt(2)},
+		{big.NewInt(hecateStart + 86400*365*4/10*65 - 1), big.NewInt(4)},
+		{big.NewInt(hecateStart + 86400*365*4/10*65), big.NewInt(2)},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*66 - 1), big.NewInt(2)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*66), big.NewInt(1)},
+		{big.NewInt(hecateStart + 86400*365*4/10*66 - 1), big.NewInt(2)},
+		{big.NewInt(hecateStart + 86400*365*4/10*66), big.NewInt(1)},
 
-		{big.NewInt(hecateBlock + 86400*365*4/10*67 - 1), big.NewInt(1)},
-		{big.NewInt(hecateBlock + 86400*365*4/10*67), big.NewInt(0)},
+		{big.NewInt(hecateStart + 86400*365*4/10*67 - 1), big.NewInt(1)},
+		{big.NewInt(hecateStart + 86400*365*4/10*67), big.NewInt(0)},
 	}
 	for _, v := range tests {
 		reward := calcBlockReward(config, v.number)
@@ -260,11 +263,13 @@ func TestHecateDifficultyTransition(t *testing.T) {
 	}{
 		{1, false, 1, 1},
 		{4, false, 0, 1},
-		{8, false, -1, 1},
-		{9, false, -1, 0},
+		{6, false, 0, 1},
+		{7, false, 0, 0},
+		{13, false, -2, 0},
+		{14, false, -2, -1},
 		{18, false, -3, -1},
-		{8, true, 0, 2},
-		{9, true, 0, 1},
+		{6, true, 1, 2},
+		{7, true, 1, 1},
 		{100000, false, -99, -99},
 	}
 	for i, test := range tests {
@@ -289,5 +294,109 @@ func TestHecateDifficultyTransition(t *testing.T) {
 				t.Errorf("test %d, block %d: difficulty mismatch: have %v, want %v", i, fork.number, have, want)
 			}
 		}
+	}
+}
+
+// TestCyberDifficulty checks that the blocks before Rise keep their own rules,
+// which are different from those of Hecate.
+func TestCyberDifficulty(t *testing.T) {
+	const step = 1000
+	config := params.CyberChainConfig
+	for _, number := range []int64{1, config.RiseBlock.Int64() - 1} {
+		for delta, steps := range map[uint64]int64{6: 1, 7: 1, 8: 1, 9: 0, 14: 0, 18: -1} {
+			parent := &types.Header{
+				Number:     big.NewInt(number - 1),
+				Time:       1000000,
+				Difficulty: big.NewInt(2048 * step),
+				UncleHash:  types.EmptyUncleHash,
+			}
+			have := CalcDifficulty(config, parent.Time+delta, parent)
+			if want := big.NewInt((2048 + steps) * step); have.Cmp(want) != 0 {
+				t.Errorf("block %d after %d seconds: difficulty mismatch: have %v, want %v", number, delta, have, want)
+			}
+		}
+	}
+}
+
+// TestHecateBlockTime mines with a constant hash rate across the fork and checks
+// that the time between blocks settles at about 10 seconds, as assumed by the
+// block reward and its halving.
+func TestHecateBlockTime(t *testing.T) {
+	const (
+		hashrate = 300_000
+		settle   = 10_000 // blocks after the fork which are not measured
+		measure  = 100_000
+	)
+	var (
+		config = params.CyberChainConfig
+		rnd    = rand.New(rand.NewSource(1))
+		now    = 1e6 // exact time in seconds
+		start  uint64
+		parent = &types.Header{
+			Number:     new(big.Int).Sub(config.HecateBlock, big.NewInt(1)),
+			Time:       1e6,
+			Difficulty: big.NewInt(hashrate * 55 / 10), // settled under the Rise rules
+			UncleHash:  types.EmptyUncleHash,
+		}
+	)
+	for i := 0; i < settle+measure; i++ {
+		if i == settle {
+			start = parent.Time
+		}
+		now += rnd.ExpFloat64() * float64(parent.Difficulty.Uint64()) / hashrate
+		time := uint64(now)
+		if time <= parent.Time {
+			time = parent.Time + 1
+		}
+		parent = &types.Header{
+			Number:     new(big.Int).Add(parent.Number, big.NewInt(1)),
+			Time:       time,
+			Difficulty: CalcDifficulty(config, time, parent),
+			UncleHash:  types.EmptyUncleHash,
+		}
+	}
+	have := float64(parent.Time-start) / measure
+	t.Logf("average time between blocks: %.2f seconds", have)
+	if have < 9.5 || have > 10.5 {
+		t.Errorf("average time between blocks is %.2f seconds, want about 10", have)
+	}
+}
+
+// TestHecateHalving checks that the halving of the Hecate reward goes on from the
+// progress under the Rise rules, and that the fork doesn't change the supply.
+func TestHecateHalving(t *testing.T) {
+	config := params.CyberChainConfig
+	if have, want := calcBlockReward(config, big.NewInt(17_824_499)), HecateBlockReward; have.Cmp(want) != 0 {
+		t.Errorf("reward before the first halving: have %v, want %v", have, want)
+	}
+	if have, want := calcBlockReward(config, big.NewInt(17_824_500)), new(big.Int).Rsh(HecateBlockReward, 1); have.Cmp(want) != 0 {
+		t.Errorf("reward after the first halving: have %v, want %v", have, want)
+	}
+
+	// Sum of all rewards from the Hecate block on. The reward only changes at a
+	// halving, so every era is counted at once.
+	supply := func(config *params.ChainConfig, halving int64) *big.Int {
+		sum := new(big.Int)
+		for from := params.CyberChainConfig.HecateBlock.Int64(); ; {
+			reward := calcBlockReward(config, big.NewInt(from))
+			if reward.Sign() == 0 {
+				return sum
+			}
+			// Find the first block with another reward
+			n := int64(sort.Search(int(halving), func(i int) bool {
+				return calcBlockReward(config, big.NewInt(from+int64(i))).Cmp(reward) != 0
+			}))
+			sum.Add(sum, new(big.Int).Mul(reward, big.NewInt(n)))
+			from += n
+		}
+	}
+	noFork := *config
+	noFork.HecateBlock = nil
+	hecate := supply(config, HecateBlockRewardHalvedBlocks.Int64())
+	rise := supply(&noFork, RiseBlockRewardHalvedBlocks.Int64())
+
+	// The rewards are rounded down to whole wei, which makes a tiny difference
+	if diff := new(big.Int).Sub(hecate, rise); diff.CmpAbs(big.NewInt(params.GWei)) > 0 {
+		t.Errorf("the fork changes the supply: have %v, want %v", hecate, rise)
 	}
 }
