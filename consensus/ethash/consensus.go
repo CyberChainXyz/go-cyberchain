@@ -356,7 +356,7 @@ func CalcDifficulty(config *params.ChainConfig, time uint64, parent *types.Heade
 	next := new(big.Int).Add(parent.Number, big1)
 	switch {
 	case config.IsHecate(next):
-		return calcDifficultyCyber(time, parent)
+		return calcDifficultyHecate(time, parent)
 	case config.IsRise(next):
 		return calcDifficultyRise(time, parent)
 	case config.IsCyber(next):
@@ -386,6 +386,7 @@ var (
 	big1          = big.NewInt(1)
 	big2          = big.NewInt(2)
 	big4          = big.NewInt(4)
+	big7          = big.NewInt(7)
 	big9          = big.NewInt(9)
 	big10         = big.NewInt(10)
 	bigMinus99    = big.NewInt(-99)
@@ -525,6 +526,48 @@ func calcDifficultyRise(time uint64, parent *types.Header) *big.Int {
 		x.Set(bigMinus99)
 	}
 	// parent_diff + (parent_diff / 2048 * max((2 if len(parent.uncles) else 1) - ((timestamp - parent.timestamp) // 4), -99))
+	y.Div(parent.Difficulty, params.DifficultyBoundDivisor)
+	x.Mul(y, x)
+	x.Add(parent.Difficulty, x)
+
+	// minimum difficulty can ever be (before exponential factor)
+	if x.Cmp(params.MinimumDifficulty) < 0 {
+		x.Set(params.MinimumDifficulty)
+	}
+	return x
+}
+
+// calcDifficultyHecate is the difficulty adjustment algorithm. It returns
+// the difficulty that a new block should have when created at time given the
+// parent block's time and difficulty. The calculation uses the Hecate rules,
+// which give a block about every 10 seconds.
+func calcDifficultyHecate(time uint64, parent *types.Header) *big.Int {
+	// https://github.com/ethereum/EIPs/issues/100.
+	// algorithm:
+	// diff = (parent_diff +
+	//         (parent_diff / 2048 * max((2 if len(parent.uncles) else 1) - ((timestamp - parent.timestamp) // 7), -99))
+	//        ) + 2^(periodCount - 2)
+
+	bigTime := new(big.Int).SetUint64(time)
+	bigParentTime := new(big.Int).SetUint64(parent.Time)
+
+	// holds intermediate values to make the algo easier to read & audit
+	x := new(big.Int)
+	y := new(big.Int)
+
+	// (2 if len(parent_uncles) else 1) - (block_timestamp - parent_timestamp) // 7
+	x.Sub(bigTime, bigParentTime)
+	x.Div(x, big7)
+	if parent.UncleHash == types.EmptyUncleHash {
+		x.Sub(big1, x)
+	} else {
+		x.Sub(big2, x)
+	}
+	// max((2 if len(parent_uncles) else 1) - (block_timestamp - parent_timestamp) // 7, -99)
+	if x.Cmp(bigMinus99) < 0 {
+		x.Set(bigMinus99)
+	}
+	// parent_diff + (parent_diff / 2048 * max((2 if len(parent.uncles) else 1) - ((timestamp - parent.timestamp) // 7), -99))
 	y.Div(parent.Difficulty, params.DifficultyBoundDivisor)
 	x.Mul(y, x)
 	x.Add(parent.Difficulty, x)
@@ -795,6 +838,19 @@ var (
 	big32 = big.NewInt(32)
 )
 
+// hecateRewardBlocks returns how many blocks count for the halving of the Hecate
+// reward. The halving goes on from where it was under the Rise rules, so that the
+// fork doesn't change the total supply. A Hecate block has twice the time and the
+// reward of a Rise block, so two Rise blocks count as one.
+func hecateRewardBlocks(config *params.ChainConfig, number *big.Int) *big.Int {
+	blocks := new(big.Int).Sub(number, config.HecateBlock)
+	if config.RiseBlock != nil {
+		rise := new(big.Int).Sub(config.HecateBlock, config.RiseBlock)
+		blocks.Add(blocks, rise.Div(rise, big2))
+	}
+	return blocks
+}
+
 // Select the correct block reward based on chain progression
 func calcBlockReward(config *params.ChainConfig, number *big.Int) *big.Int {
 	blockReward := FrontierBlockReward
@@ -802,7 +858,7 @@ func calcBlockReward(config *params.ChainConfig, number *big.Int) *big.Int {
 	if config.IsHecate(number) {
 		blockReward = new(big.Int).Rsh(
 			HecateBlockReward,
-			uint(new(big.Int).Div(new(big.Int).Sub(number, config.HecateBlock), HecateBlockRewardHalvedBlocks).Uint64()),
+			uint(new(big.Int).Div(hecateRewardBlocks(config, number), HecateBlockRewardHalvedBlocks).Uint64()),
 		)
 	} else if config.IsRise(number) {
 		blockReward = new(big.Int).Rsh(
