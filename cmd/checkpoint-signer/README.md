@@ -3,6 +3,22 @@
 Signs a block of the chain every 60 blocks. That is about every 10 minutes after the Hecate fork, with a block every 10 seconds. Nodes that see enough signatures for a block do not accept a chain without
 this block any more, even if it has more work. This protects against somebody who mines a longer chain in secret.
 
+## CyberChain has a single signer for now
+
+This is a temporary measure as long as the hash rate is low. The built-in list has one signer, whose signature is enough, and the
+domain `checkpoint.cyberchain.xyz`. Nodes ignore checkpoints from block 11,250,000 on, about a year after the Hecate fork, and then
+follow only the work again. To stop earlier, stop this program: there are no new checkpoints then, and the chain goes on. A longer
+time or other signers need a new release.
+
+A single signer can't take coins or create them, but it decides which chain the nodes follow. So:
+
+- **Compare several nodes.** `--check URL,URL` names other nodes, and a block is only signed if all of them have it too. The option
+  is required if one signature is enough. Use nodes on other machines and networks, with own connections to the big miners.
+  Otherwise they are cut off together with the own node, and the comparison means nothing.
+- **Keep the key away from public servers.** Whoever has it can choose the chain.
+- **There is no way back from a wrong signature.** The nodes have accepted it already, so `--change-to` is refused. If the network has
+  to follow another chain, a release with another key is needed.
+
 What a signer needs:
 
 - an own, synchronised node that nobody else controls, started with `--checkpoints enforce`,
@@ -16,10 +32,14 @@ ccx account new --keystore keys                   # creates the key, note the ad
 echo 'the password' > password && chmod 600 password
 
 CLOUDFLARE_API_TOKEN=... checkpoint-signer --rpc /path/to/ccx.ipc --key keys/UTC--... --password password \
-  --state checkpoint-state.json --cloudflare.name checkpoint.example.org --cloudflare.zone ZONE_ID --first
+  --check http://10.0.0.2:8545,http://10.0.0.3:8545 --state checkpoint-state.json --cloudflare.name checkpoint.example.org --cloudflare.zone ZONE_ID --first
 ```
 
 `--first` is only for the very first start. The API token needs just the permission *Zone / DNS / Edit* for this zone.
+
+A token can always change the whole zone, so do not use the zone of an important website. Point the name to another zone instead,
+with a CNAME that is created once by hand, and let the program write there: `checkpoint.example.org` → CNAME →
+`checkpoint.other-zone.example`. Nodes follow the CNAME.
 
 With `--out records.txt` the program writes the TXT records to a file instead, one per line, for an own DNS server.
 Use a TTL of 60 seconds.
@@ -37,7 +57,7 @@ and let the others replace the old one.
 
 - Blocks with a number that can be divided by 60 are signed when 60 blocks are on top of them. All signers must use the same
   `--interval`.
-- A height is signed only once.
+- A height is signed only once, and only if all nodes of `--check` are in sync and have the same block.
 - A block is only signed if it comes after the last signed block on the same chain. If the node has changed to another chain,
   the program waits until enough other signers have signed on that chain. If this does not happen, see below. There are no new
   checkpoints meanwhile, but the network goes on.

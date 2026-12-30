@@ -189,6 +189,10 @@ func (c *Collector) add(domain string, texts []string) {
 			}
 			continue
 		}
+		if end := c.signers.EndBlock; end > 0 && cp.Number >= end {
+			log.Debug("Ignoring checkpoint after the last block for them", "domain", domain, "number", cp.Number, "end", end)
+			continue
+		}
 		votes, status := c.votes[signer], c.status[signer]
 		if votes == nil {
 			log.Debug("Ignoring checkpoint of an unknown signer", "domain", domain, "signer", signer)

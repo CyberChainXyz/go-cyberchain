@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -64,8 +65,10 @@ type Config struct {
 type Service struct {
 	mode      Mode
 	bc        *core.BlockChain
+	db        ethdb.KeyValueStore
 	collector *Collector
 	interval  time.Duration
+	end       uint64 // checkpoints are only used below this block, 0 for no end
 
 	// Set by the owner before Start
 	StopSync func() // stops the downloader, before the chain goes back
@@ -76,6 +79,8 @@ type Service struct {
 	lastTime time.Time       // when it was accepted, or when the service started
 	conflict *core.Checkpoint
 	problem  string
+	ended    bool // the chain has reached the end block
+	toldNone bool // the operator knows that there are no checkpoints yet
 	warned   map[string]time.Time
 
 	cancel context.CancelFunc
@@ -83,7 +88,7 @@ type Service struct {
 }
 
 // New loads the stored checkpoints into the chain, so that they are enforced from the start. It
-// returns nil if checkpoints are off or the network has no signers.
+// returns nil if checkpoints are off, the network has no signers, or the time of the signers is over.
 func New(config Config, bc *core.BlockChain, db ethdb.KeyValueStore) (service *Service, err error) {
 	switch config.Mode {
 	case Off, Warn, Enforce:
@@ -104,6 +109,11 @@ func New(config Config, bc *core.BlockChain, db ethdb.KeyValueStore) (service *S
 		}
 		return nil, nil
 	}
+	if signers.EndBlock > 0 && bc.CurrentBlock().Number.Uint64() >= signers.EndBlock {
+		log.Info("Checkpoints are not used any more", "end", signers.EndBlock)
+		rawdb.WriteCheckpoints(db, nil)
+		return nil, nil
+	}
 	resolvers := config.Resolvers
 	if len(resolvers) == 0 && len(config.Nameservers) > 0 {
 		if resolvers, err = Nameservers(config.Nameservers); err != nil {
@@ -115,7 +125,7 @@ func New(config Config, bc *core.BlockChain, db ethdb.KeyValueStore) (service *S
 		return nil, err
 	}
 	s := &Service{
-		mode: config.Mode, bc: bc, collector: collector, interval: pollInterval,
+		mode: config.Mode, bc: bc, db: db, collector: collector, interval: pollInterval, end: signers.EndBlock,
 		lastTime: time.Now(), warned: make(map[string]time.Time),
 	}
 	if config.Interval != 0 {
@@ -143,6 +153,9 @@ func (s *Service) Start() {
 		for {
 			select {
 			case <-timer.C:
+				if s.checkEnd() {
+					return
+				}
 				s.update(ctx)
 				timer.Reset(s.interval)
 			case <-ctx.Done():
@@ -170,9 +183,32 @@ func (s *Service) Last() (core.Checkpoint, bool) {
 	return s.last, s.last != core.Checkpoint{}
 }
 
+// checkEnd forgets all checkpoints once the chain has reached the end block. From then on only the work
+// counts, and a key of a signer is worth nothing any more. There is no finalized block either.
+func (s *Service) checkEnd() bool {
+	if s.end == 0 || s.bc.CurrentBlock().Number.Uint64() < s.end {
+		return false
+	}
+	s.mu.Lock()
+	s.ended, s.last, s.problem = true, core.Checkpoint{}, ""
+	s.mu.Unlock()
+
+	s.bc.SetCheckpoints(nil)
+	rawdb.WriteCheckpoints(s.db, nil)
+	log.Info("Checkpoints are not used any more", "end", s.end)
+	return true
+}
+
 func (s *Service) update(ctx context.Context) {
 	if err := s.collector.Poll(ctx); err != nil && ctx.Err() == nil {
-		s.warn("dns", "Can't read any checkpoint records", "err", err)
+		// The signers may not have started yet, then there are no records. See also checkAge.
+		var dnsErr *net.DNSError
+		s.mu.Lock()
+		none := s.last.Number == 0
+		s.mu.Unlock()
+		if !none || !errors.As(err, &dnsErr) || !dnsErr.IsNotFound {
+			s.warn("dns", "Can't read any checkpoint records", "err", err)
+		}
 	}
 	if ctx.Err() != nil {
 		return
@@ -266,7 +302,16 @@ func (s *Service) finalize(cp core.Checkpoint) {
 func (s *Service) checkAge() {
 	s.mu.Lock()
 	last, since := s.last, time.Since(s.lastTime)
+	none := last.Number == 0
+	first := none && !s.toldNone && since > staleAfter
+	s.toldNone = s.toldNone || first
 	s.mu.Unlock()
+	if none {
+		if first { // only once, because it is normal before the signers start
+			log.Info("No checkpoint was seen yet. The signers may not have started, or DNS is blocked")
+		}
+		return
+	}
 	if head := s.bc.CurrentBlock().Number.Uint64(); since > staleAfter && head > last.Number+staleBlocks {
 		s.warn("age", "No new checkpoint for a long time. DNS may be blocked, or signers are offline", "last", last.Number, "head", head, "since", common.PrettyDuration(since))
 	}
@@ -303,22 +348,26 @@ type Status struct {
 	Problem  string         `json:"problem,omitempty"`
 	Signers  []SignerStatus `json:"signers"`
 	Required int            `json:"required"`
+	EndBlock uint64         `json:"endBlock,omitempty"` // checkpoints are only used below this block
 }
 
 // Status describes the state for the operator.
 func (s *Service) Status() (*Status, error) {
 	if s == nil {
-		return nil, errors.New("checkpoints are off, or the network has no signers")
+		return nil, errors.New("checkpoints are off, or the network has no signers (any more)")
 	}
 	s.mu.Lock()
-	last, problem, conflict := s.last, s.problem, s.conflict
+	last, problem, conflict, ended := s.last, s.problem, s.conflict, s.ended
 	s.mu.Unlock()
+	if ended {
+		return nil, fmt.Errorf("checkpoints were only used below block %d", s.end)
+	}
 	if conflict != nil {
 		problem = fmt.Sprintf("contradicting checkpoint %d %v", conflict.Number, conflict.Hash)
 	}
 	return &Status{
 		Mode: s.mode, Number: last.Number, Hash: last.Hash, Problem: problem,
 		OnChain: last.Number > 0 && s.bc.CheckpointState(last) == core.CheckpointOnChain,
-		Signers: s.collector.Status(), Required: s.collector.signers.Threshold,
+		Signers: s.collector.Status(), Required: s.collector.signers.Threshold, EndBlock: s.end,
 	}, nil
 }

@@ -207,7 +207,8 @@ func TestCollectorResolvers(t *testing.T) {
 }
 
 // serveDNS answers over UDP and TCP like a real server. Long answers are cut off over UDP.
-func serveDNS(t *testing.T, texts []string) string {
+// If alias is set, the question is answered with a CNAME to this name, which has the texts.
+func serveDNS(t *testing.T, texts []string, alias string) string {
 	answer := func(query []byte, limit int) []byte {
 		var m dnsmessage.Message
 		if m.Unpack(query) != nil || len(m.Questions) != 1 {
@@ -215,9 +216,18 @@ func serveDNS(t *testing.T, texts []string) string {
 		}
 		m.Response, m.Additionals = true, nil
 		if m.Questions[0].Type == dnsmessage.TypeTXT {
+			name := m.Questions[0].Name
+			if alias != "" {
+				target := dnsmessage.MustNewName(alias)
+				m.Answers = append(m.Answers, dnsmessage.Resource{
+					Header: dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeCNAME, Class: dnsmessage.ClassINET, TTL: 60},
+					Body:   &dnsmessage.CNAMEResource{CNAME: target},
+				})
+				name = target
+			}
 			for _, text := range texts {
 				m.Answers = append(m.Answers, dnsmessage.Resource{
-					Header: dnsmessage.ResourceHeader{Name: m.Questions[0].Name, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET, TTL: 60},
+					Header: dnsmessage.ResourceHeader{Name: name, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET, TTL: 60},
 					Body:   &dnsmessage.TXTResource{TXT: []string{text}},
 				})
 			}
@@ -278,15 +288,56 @@ func TestNameserver(t *testing.T) {
 	if _, err := Nameservers([]string{"dns.example:53"}); err == nil {
 		t.Fatal("accepted a name instead of an address")
 	}
-	servers, err := Nameservers([]string{serveDNS(t, texts)})
+	for _, alias := range []string{"", "records.example.org."} {
+		servers, err := Nameservers([]string{serveDNS(t, texts, alias)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _ := NewCollector(testGenesis, signers, servers...)
+		if err := c.Poll(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Signed(); len(got) != 3 {
+			t.Fatalf("wrong checkpoints with alias %q: %v", alias, got)
+		}
+	}
+}
+
+// Signatures for the end block or later ones do not count, whoever has the key.
+func TestCollectorEnd(t *testing.T) {
+	keys, signers := testKeys(1)
+	signers.EndBlock = 120
+	z := new(zone)
+	c, err := NewCollector(testGenesis, signers, z)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, _ := NewCollector(testGenesis, signers, servers...)
+	var texts []string
+	for _, n := range []uint64{60, 119, 120, 180} {
+		texts = append(texts, record(t, keys[0], core.Checkpoint{Number: n, Hash: common.Hash{byte(n)}}))
+	}
+	z.set(signers.Domains[0], texts...)
 	if err := c.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Signed(); len(got) != 3 {
+	if got := c.Signed(); len(got) != 2 || got[1].Number != 119 {
 		t.Fatal("wrong checkpoints", got)
+	}
+}
+
+// The built-in signers have to be usable, and end some day.
+func TestKnownSigners(t *testing.T) {
+	signers := params.KnownCheckpointSigners(params.CyberGenesisHash)
+	if signers == nil {
+		t.Fatal("CyberChain has no signers")
+	}
+	if err := ValidateSigners(signers); err != nil {
+		t.Fatal(err)
+	}
+	if hecate := params.CyberChainConfig.HecateBlock.Uint64(); signers.EndBlock <= hecate {
+		t.Fatal("they end before the Hecate fork", signers.EndBlock)
+	}
+	if params.KnownCheckpointSigners(params.MainnetGenesisHash) != nil {
+		t.Fatal("another network has signers")
 	}
 }

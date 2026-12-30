@@ -332,3 +332,31 @@ func TestNetworkWarn(t *testing.T) {
 		t.Fatal("finalized block without enforcement")
 	}
 }
+
+// From the end block on, only the work counts again.
+func TestNetworkEnd(t *testing.T) {
+	n := newNetwork(t, 100, 200, 260)
+	n.signers.EndBlock = n.honest[99].NumberU64()
+	x := n.start(checkpoints.Enforce, downloader.FullSync, false, n.common, n.honest[:99])
+	n.sign(n.honest[49])
+	n.wait("checkpoint", x.final(n.honest[49]))
+	x.mine(n.honest[99])
+	n.wait("the end", func() bool {
+		_, err := eth.NewAdminAPI(x.Ethereum).Checkpoints()
+		return err != nil
+	})
+	if _, err := x.APIBackend.HeaderByNumber(context.Background(), rpc.FinalizedBlockNumber); err == nil {
+		t.Fatal("finalized block after the end")
+	}
+	if list := x.BlockChain().Checkpoints(); len(list) != 0 {
+		t.Fatal("checkpoints are still enforced", list)
+	}
+	evil := n.start(checkpoints.Off, downloader.FullSync, false, n.common, n.attack)
+	x.connect(evil)
+	n.wait("the chain with more work", x.at(end(n.attack)))
+
+	// The same after a restart
+	if s, err := checkpoints.New(checkpoints.Config{Signers: &n.signers}, x.BlockChain(), x.ChainDb()); s != nil || err != nil {
+		t.Fatal("active after the end", s, err)
+	}
+}

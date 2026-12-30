@@ -46,6 +46,14 @@ type node interface {
 	Hash(ctx context.Context, number uint64) (common.Hash, error)
 }
 
+// checkNode is another node, which is asked before every signature. If the own node is cut off from the
+// network, it goes on with an own chain and does not notice it. With a single signer, all others would
+// have to follow this chain.
+type checkNode struct {
+	node
+	name string
+}
+
 // publisher makes the records available, and removes older ones. If several signers share a domain,
 // foreign tells which records belong to the others and have to stay.
 type publisher interface {
@@ -77,6 +85,7 @@ type change struct {
 
 type signer struct {
 	node      node
+	checks    []checkNode // other nodes that must have the same block
 	others    others
 	config    params.CheckpointSigners
 	publisher publisher
@@ -235,6 +244,9 @@ func (s *signer) next(ctx context.Context) (cp *core.Checkpoint, changed bool, e
 	if number <= last.Number { // also if number is 0
 		return nil, false, nil
 	}
+	if end := s.config.EndBlock; end > 0 && number >= end {
+		return nil, false, fmt.Errorf("checkpoints are only used below block %d. This program is not needed any more", end)
+	}
 	hash, err := s.node.Hash(ctx, number)
 	if err != nil {
 		return nil, false, err
@@ -263,11 +275,34 @@ func (s *signer) next(ctx context.Context) (cp *core.Checkpoint, changed bool, e
 			}
 		}
 	}
+	if err := s.compare(ctx, number, hash); err != nil {
+		return nil, false, err
+	}
 	// The chain may have changed between the questions
 	if again, err := s.node.Hash(ctx, number); err != nil || again != hash {
 		return nil, false, fmt.Errorf("block %d has just changed (%v)", number, err)
 	}
 	return &core.Checkpoint{Number: number, Hash: hash}, changed, nil
+}
+
+// compare returns an error unless all other nodes are in sync and have the same block.
+func (s *signer) compare(ctx context.Context, number uint64, hash common.Hash) error {
+	for _, other := range s.checks {
+		if _, err := other.Head(ctx); err != nil {
+			return fmt.Errorf("can't compare block %d with %s: %w", number, other.name, err)
+		}
+		have, err := other.Hash(ctx, number)
+		if err != nil {
+			return fmt.Errorf("can't compare block %d with %s: %w", number, other.name, err)
+		}
+		if have == (common.Hash{}) {
+			return fmt.Errorf("%s has no block %d yet", other.name, number)
+		}
+		if have != hash {
+			return fmt.Errorf("the nodes are on different chains: block %d is %v on the own node, but %v on %s. Not signing", number, hash, have, other.name)
+		}
+	}
+	return nil
 }
 
 // maySwitch is called if the chain of the node does not contain the last block that was signed.

@@ -43,6 +43,7 @@ import (
 
 var (
 	rpcFlag       = &cli.StringFlag{Name: "rpc", Usage: "IPC file or URL of your own node", Required: true}
+	checkFlag     = &cli.StringFlag{Name: "check", Usage: "Comma separated URLs of other nodes. A block is only signed if all of them have it too. Needed if one signature is enough for a checkpoint"}
 	keyFlag       = &cli.StringFlag{Name: "key", Usage: "Keystore file with the key of the signer", Required: true}
 	passwordFlag  = &cli.StringFlag{Name: "password", Usage: "File with the password of the key", Required: true}
 	stateFlag     = &cli.StringFlag{Name: "state", Usage: "File that remembers what was signed. Never delete it", Value: "checkpoint-state.json"}
@@ -62,7 +63,7 @@ var (
 func main() {
 	app := flags.NewApp("signs checkpoints for CyberChain")
 	app.Name = "checkpoint-signer"
-	app.Flags = []cli.Flag{rpcFlag, keyFlag, passwordFlag, stateFlag, firstFlag, changeFlag, outFlag, nameFlag, zoneFlag,
+	app.Flags = []cli.Flag{rpcFlag, checkFlag, keyFlag, passwordFlag, stateFlag, firstFlag, changeFlag, outFlag, nameFlag, zoneFlag,
 		signersFlag, domainsFlag, thresholdFlag, dnsFlag, intervalFlag, depthFlag}
 	app.Action = run
 	if err := app.Run(os.Args); err != nil {
@@ -129,6 +130,17 @@ func run(c *cli.Context) error {
 	}
 	if err := s.setOthers(c, genesis, key.Address); err != nil {
 		return err
+	}
+	for _, url := range utils.SplitAndTrim(c.String(checkFlag.Name)) {
+		other, err := rpc.DialContext(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer other.Close()
+		s.checks = append(s.checks, checkNode{rpcNode{other}, fmt.Sprintf("node %d of --check", len(s.checks)+1)})
+	}
+	if s.config.Threshold == 1 && len(s.checks) == 0 {
+		return fmt.Errorf("one signature is enough for a checkpoint, so other nodes are needed to compare the blocks, see --check")
 	}
 	if err := s.load(genesis, c.Bool(firstFlag.Name)); err != nil {
 		return err

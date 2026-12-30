@@ -23,6 +23,17 @@ type CheckpointSigners struct {
 	Signers   []common.Address
 	Domains   []string // names of the DNS TXT records with the signatures
 	Threshold int      // number of signers that is needed
+	EndBlock  uint64   // checkpoints are only used below this block, 0 for no end
+}
+
+// CyberChainCheckpointSigners are the signers for CyberChain. A single one is a temporary measure as
+// long as the hash rate is low. It ends on its own about a year after the Hecate fork, also for nodes
+// that are not upgraded until then.
+var CyberChainCheckpointSigners = &CheckpointSigners{
+	Signers:   []common.Address{common.HexToAddress("0xBa91F6b96e16484b8A5cA7C60b19F57a103D971F")},
+	Domains:   []string{"checkpoint.cyberchain.xyz"},
+	Threshold: 1,
+	EndBlock:  11_250_000,
 }
 
 // KnownCheckpointSigners returns the signers for a network. Nil means that the network has none,
@@ -30,7 +41,7 @@ type CheckpointSigners struct {
 func KnownCheckpointSigners(genesis common.Hash) *CheckpointSigners {
 	switch genesis {
 	case CyberGenesisHash:
-		return nil // To be chosen by the community
+		return CyberChainCheckpointSigners
 	default:
 		return nil
 	}

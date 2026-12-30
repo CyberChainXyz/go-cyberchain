@@ -706,3 +706,66 @@ func TestLists(t *testing.T) {
 		t.Fatal("accepted without a domain")
 	}
 }
+
+// A single signer compares its node with others, because everybody has to follow its signatures.
+func TestCompareNodes(t *testing.T) {
+	tm := newTeam(t, 1, 1)
+	s, own := tm.signers[0], tm.nodes[0]
+	first, second := &fakeNode{chain: own.chain}, &fakeNode{chain: own.chain}
+	s.checks = []checkNode{{first, "first"}, {second, "second"}}
+	all := []*fakeNode{own, first, second}
+	step := func(ok bool, signed ...uint64) {
+		t.Helper()
+		if err := s.step(ctx); (err == nil) != ok {
+			t.Fatal("unexpected result", err)
+		}
+		if len(s.state.Signed) != len(signed) || len(tm.dns["s0.example"]) != len(signed) {
+			t.Fatalf("signed %v, want %v", s.state.Signed, signed)
+		}
+		for i, n := range signed {
+			if s.state.Signed[i] != block(first.chain, n) {
+				t.Fatalf("signed %v, want %v", s.state.Signed, signed)
+			}
+		}
+	}
+	for _, n := range all {
+		n.chain = n.chain.grow(25, 0)
+	}
+	step(true, 10)
+
+	// The own node is cut off and goes on alone
+	common := own.chain
+	own.chain = common.grow(20, 1)
+	step(false, 10) // the others do not have the block yet
+	first.chain, second.chain = common.grow(20, 0), common.grow(20, 0)
+	step(false, 10)
+	own.chain = first.chain // it is back
+	step(true, 10, 30)
+
+	// Every single node counts
+	for _, n := range all {
+		n.chain = n.chain.grow(10, 0)
+	}
+	right := second.chain
+	second.chain = common.grow(30, 1)
+	step(false, 10, 30)
+	second.chain, second.err = right, errors.New("offline")
+	step(false, 10, 30)
+	second.err = nil
+	step(true, 10, 30, 40)
+}
+
+// Nothing is signed any more from the end block on.
+func TestEndBlock(t *testing.T) {
+	tm := newTeam(t, 1, 1)
+	s, node := tm.signers[0], tm.nodes[0]
+	s.config.EndBlock = 30
+	node.chain = node.chain.grow(39, 0) // up to block 39
+	if err := s.step(ctx); err != nil || len(s.state.Signed) != 1 || s.state.Signed[0].Number != 20 {
+		t.Fatal("the last checkpoint is missing", err, s.state.Signed)
+	}
+	node.chain = node.chain.grow(20, 0)
+	if err := s.step(ctx); err == nil || len(s.state.Signed) != 1 {
+		t.Fatal("signed after the end", s.state.Signed)
+	}
+}
